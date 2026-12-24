@@ -642,6 +642,8 @@ def decode_track(
                 track.add(tick, 1, bytes((0xB0 | channel, 0, bank)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, 0)))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
+                # Reset volume to default (127) after instrument change
+                track.add(tick, 1, bytes((0xB0 | channel, 7, 127)))
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
@@ -733,6 +735,8 @@ def decode_track(
                 track.add(tick, 1, bytes((0xB0 | channel, 0, bank)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, 0)))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
+                # Reset volume to default (127) after instrument change
+                track.add(tick, 1, bytes((0xB0 | channel, 7, 127)))
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
     else:
