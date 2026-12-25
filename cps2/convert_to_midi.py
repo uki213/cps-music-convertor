@@ -388,9 +388,8 @@ def write_qsound_wavs(
     base_address = samples[0].bank << 16
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # 音色番号に応じた別フォルダを作成
     instruments_dir = output_dir / "instruments"
-    instruments_dir.mkdir(parents=True, exist_ok=True)
+    sample_wav_paths: dict[int, str] = {}
     
     for sample_index in referenced_samples:
         sample = samples[sample_index]
@@ -410,21 +409,31 @@ def write_qsound_wavs(
                 f"exceeds PCM ROM size 0x{len(pcm_rom):x}"
             )
         pcm = memoryview(pcm_rom)[start:end]
-        # 音色番号に応じたファイル名で保存
-        # instrument_samplesからbankとprogramを取得
-        bank_program_pairs = [(bank, program) for (bank, program), sample_idx in instrument_samples.items() if sample_idx == sample_index]
-        if bank_program_pairs:
-            bank, program = bank_program_pairs[0]
-            path = instruments_dir / f"{bank}_{program}.wav"
-        else:
-            # フォールバック：sample_indexを使用
-            path = instruments_dir / f"{sample_index:03d}.wav"
         # C4を基準に、unity_keyとの差を半音単位で再生周波数に反映
         original_frequency = QSOUND_SAMPLE_RATE
         C4_MIDI_NOTE = 60
         target_frequency = round(
             original_frequency * 2 ** ((C4_MIDI_NOTE - sample.unity_key) / 12)
         )
+        bank_program_pairs = [
+            (bank, program)
+            for (bank, program), sample_idx in instrument_samples.items()
+            if sample_idx == sample_index
+        ]
+        if target_frequency == original_frequency:
+            if bank_program_pairs:
+                bank, program = bank_program_pairs[0]
+                path = output_dir / f"{bank}_{program}.wav"
+            else:
+                path = output_dir / f"{sample_index:03d}.wav"
+        else:
+            instruments_dir.mkdir(parents=True, exist_ok=True)
+            if bank_program_pairs:
+                bank, program = bank_program_pairs[0]
+                path = instruments_dir / f"{bank}_{program}.wav"
+            else:
+                path = instruments_dir / f"{sample_index:03d}.wav"
+        sample_wav_paths[sample_index] = path.relative_to(output_dir).as_posix()
 
         with wave.open(str(path), "wb") as wav_file:
             wav_file.setnchannels(1)
@@ -451,7 +460,7 @@ def write_qsound_wavs(
                     source_index,
                     sample_index,
                     samples[sample_index].unity_key,
-                    f"instruments/{bank}_{program}.wav",
+                    sample_wav_paths[sample_index],
                 )
             )
     return len(referenced_samples)
@@ -507,7 +516,6 @@ def decode_track(
     tempo_ticks_per_iteration = 393
     frame_accumulator = 0.0
     vibrato_depth = 0
-    master_volume = 127
     track_volume = 127
     expression_volume = 127
     loops = [0] * 4
@@ -743,9 +751,6 @@ def decode_track(
                     raise ValueError(f"unknown vibrato depth index {value} at 0x{command_offset:x}")
                 vibrato_depth = value
                 emit_modulation(tick)
-            elif status == 0x1A:
-                master_volume = max(0, min(127, value))
-                track.add(tick, 1, bytes((0xB0 | channel, 7, master_volume)))
             elif status == 0x1C:
                 expression_volume = max(0, min(127, 127 - value))
                 emit_expression(tick)

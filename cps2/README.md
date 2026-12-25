@@ -66,10 +66,11 @@ QSoundサンプルのWAV出力に使用します。`<romlist>` には音源メ�
 
 ## QSoundサンプルWAV
 
-変換時に、楽器表から参照されるユニークなサンプルを
-`cps2/wav/<archive>/<sample番号>.wav` に出力します。同じサンプルを使う複数の楽器は
-同じWAVを共有します。`instruments.csv` にはMIDIのバンク・プログラム番号、
-サンプル番号、`unity_key`、WAV名の対応を記録します。
+変換時に、楽器表から参照されるユニークなサンプルをWAVに出力します。
+ヘッダー周波数を変更しないサンプルは`cps2/wav/<archive>/<bank>_<program>.wav`、
+周波数を変更するサンプルは`cps2/wav/<archive>/instruments/<bank>_<program>.wav`
+に出力します。`instruments.csv` にはMIDIのバンク・プログラム番号、サンプル番号、
+`unity_key`、実際の出力先WAV名の対応を記録します。
 
 WAVはモノラル、16-bit PCM、24,038 Hzです。CPS-2のPCM ROM配置に合わせた
 16-bitワードスワップを行い、サンプル情報表の開始・終了位置から波形を抽出します。
@@ -85,9 +86,10 @@ the Atom、Super Street Fighter II Turbo、Vampire Saviorを収録していま�
 ## 変換内容と制限
 
 MIDIの分解能は48 PPQN、ノートオンのベロシティは127です。テンポ、プログラム
-チェンジ、マスター音量、Expression、パンは、MIDIで表現できる範囲で出力します。
-マスター音量（`0x1A`）はCC7、トラック音量（`0x07`）とトレモロ深度（`0x1C`）
-はCC11へ出力します。トラック音量とトレモロは
+チェンジ、トラック音量、Expression、パンは、MIDIで表現できる範囲で出力します。
+`0x1A`はVGMTransでも音量イベントとして出力されていないため無視します。
+トラック音量（`0x07`）とトレモロ深度（`0x1C`）はCC11へ出力します。
+トラック音量とトレモロは
 `trackVolume * expression / 127`として合成し、プログラムチェンジではリセットしません。
 CPS-2の符号付きピッチベンドはMIDIピッチホイールに変換します。また、
 ポルタメントレートはタイでつながる音符間の連続的なピッチホイール変化として
