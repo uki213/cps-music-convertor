@@ -32,6 +32,14 @@ python .\cps2\convert_to_midi.py .\cps2\games\xmcota.xml --output-dir .\exports\
 python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --unity-key-reference 60
 ```
 
+CC11（Expression）に固定の加算値を設定する場合は、`--expression-offset`
+またはエイリアスの`--cc11-offset`を指定します。値は符号付きのMIDI値で、
+最終的なCC11値は0～127へクランプします。
+
+```powershell
+python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --expression-offset 10
+```
+
 ## XMLとROMの配置
 
 XMLの `<romlist>` には `archive` 属性を指定し、ROMごとに `type`、`offset`、

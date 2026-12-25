@@ -485,6 +485,7 @@ def decode_track(
     name: str,
     sample_unity_keys: dict[tuple[int, int], int] | None = None,
     unity_key_reference: int | None = None,
+    expression_offset: int = 0,
 ) -> tuple[Track, list[tuple[int, int]]]:
     track = Track(name=name, channel=channel)
     tempo_events: list[tuple[int, int]] = []
@@ -513,7 +514,7 @@ def decode_track(
     tied_key: int | None = None
 
     track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
-    track.add(0, 0, bytes((0xB0 | channel, 11, 127)))
+    track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, 127 + expression_offset)))))
 
     def modulation_depth() -> int:
         if vibrato_depth <= 42:
@@ -527,8 +528,8 @@ def decode_track(
         track.add(at, 1, bytes((0xB0 | channel, 1, value)))
 
     def emit_expression(at: int) -> None:
-        combined = round(track_volume * expression_volume / 127)
-        track.add(at, 1, bytes((0xB0 | channel, 11, min(127, combined))))
+        combined = round(track_volume * expression_volume / 127) + expression_offset
+        track.add(at, 1, bytes((0xB0 | channel, 11, max(0, min(127, combined)))))
 
     def emit_pitch(at: int) -> None:
         nonlocal midi_wheel
@@ -887,6 +888,7 @@ def convert_game(
     xml_path: Path,
     output_dir: Path | None = None,
     unity_key_reference: int | None = None,
+    expression_offset: int = 0,
 ) -> None:
     if unity_key_reference is not None and not 0 <= unity_key_reference <= 127:
         raise ValueError("unity key reference must be between 0 and 127")
@@ -957,6 +959,7 @@ def convert_game(
                 f"Track {slot + 1:02d}",
                 sample_unity_keys,
                 unity_key_reference,
+                expression_offset,
             )
             tracks.append(track)
             tempo_events.extend(tempos)
@@ -1026,5 +1029,19 @@ if __name__ == "__main__":
         metavar="MIDI_NOTE",
         help="enable per-instrument unity-key transposition to this MIDI note",
     )
+    parser.add_argument(
+        "--expression-offset",
+        "--cc11-offset",
+        dest="expression_offset",
+        type=int,
+        default=0,
+        metavar="MIDI_VALUE",
+        help="add this signed MIDI value to every CC11 Expression output (clamped to 0-127)",
+    )
     arguments = parser.parse_args()
-    convert_game(arguments.game_xml, arguments.output_dir, arguments.unity_key_reference)
+    convert_game(
+        arguments.game_xml,
+        arguments.output_dir,
+        arguments.unity_key_reference,
+        arguments.expression_offset,
+    )
