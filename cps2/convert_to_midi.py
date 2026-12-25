@@ -486,6 +486,8 @@ def decode_track(
     sample_unity_keys: dict[tuple[int, int], int] | None = None,
     unity_key_reference: int | None = None,
     expression_offset: int = 0,
+    bank_lsb_offset: int = 2,
+    expression_boost_percent: int = 0,
 ) -> tuple[Track, list[tuple[int, int]]]:
     track = Track(name=name, channel=channel)
     tempo_events: list[tuple[int, int]] = []
@@ -514,7 +516,9 @@ def decode_track(
     tied_key: int | None = None
 
     track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
-    track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, 127 + expression_offset)))))
+    initial_expression = round(127 * (100 + expression_boost_percent) / 100)
+    initial_expression += expression_offset
+    track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, initial_expression)))))
 
     def modulation_depth() -> int:
         if vibrato_depth <= 42:
@@ -528,7 +532,9 @@ def decode_track(
         track.add(at, 1, bytes((0xB0 | channel, 1, value)))
 
     def emit_expression(at: int) -> None:
-        combined = round(track_volume * expression_volume / 127) + expression_offset
+        base_expression = round(track_volume * expression_volume / 127)
+        combined = round(base_expression * (100 + expression_boost_percent) / 100)
+        combined += expression_offset
         track.add(at, 1, bytes((0xB0 | channel, 11, max(0, min(127, combined)))))
 
     def emit_pitch(at: int) -> None:
@@ -666,7 +672,7 @@ def decode_track(
                         else 0
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, bank)))
+                track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
@@ -758,7 +764,7 @@ def decode_track(
                         else 0
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, bank)))
+                track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
@@ -889,9 +895,13 @@ def convert_game(
     output_dir: Path | None = None,
     unity_key_reference: int | None = None,
     expression_offset: int = 0,
+    bank_lsb_offset: int = 2,
+    expression_boost_percent: int = 0,
 ) -> None:
     if unity_key_reference is not None and not 0 <= unity_key_reference <= 127:
         raise ValueError("unity key reference must be between 0 and 127")
+    if expression_boost_percent < 0:
+        raise ValueError("CC11 boost percentage must not be negative")
     metadata = read_game_metadata(xml_path)
     data = load_code_rom(metadata)
     wav_count = 0
@@ -960,6 +970,8 @@ def convert_game(
                 sample_unity_keys,
                 unity_key_reference,
                 expression_offset,
+                bank_lsb_offset,
+                expression_boost_percent,
             )
             tracks.append(track)
             tempo_events.extend(tempos)
@@ -1038,10 +1050,26 @@ if __name__ == "__main__":
         metavar="MIDI_VALUE",
         help="add this signed MIDI value to every CC11 Expression output (clamped to 0-127)",
     )
+    parser.add_argument(
+        "--bank-lsb-offset",
+        type=int,
+        default=2,
+        metavar="MIDI_VALUE",
+        help="add this signed value to the Bank LSB on program changes (clamped to 0-127)",
+    )
+    parser.add_argument(
+        "--cc11-boost-percent",
+        type=int,
+        default=0,
+        metavar="PERCENT",
+        help="increase CC11 Expression by this percentage before applying --cc11-offset",
+    )
     arguments = parser.parse_args()
     convert_game(
         arguments.game_xml,
         arguments.output_dir,
         arguments.unity_key_reference,
         arguments.expression_offset,
+        arguments.bank_lsb_offset,
+        arguments.cc11_boost_percent,
     )

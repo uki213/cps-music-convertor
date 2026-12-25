@@ -40,6 +40,18 @@ CC11（Expression）に固定の加算値を設定する場合は、`--expressio
 python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --expression-offset 10
 ```
 
+CC11を相対的に増やすには`--cc11-boost-percent`を指定します。例えば`20`なら
+Expression合成値を1.2倍し、その後に`--cc11-offset`の加算値を適用します。
+結果は0～127へクランプされます。既定値は`0`（変更なし）です。
+
+```powershell
+python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --cc11-boost-percent 20
+```
+
+プログラムチェンジのBank LSBに加算する場合は、`--bank-lsb-offset`
+を指定します。既定値は`2`で、`bank + offset`を0～127へクランプします。
+Bank MSBは124のままです。
+
 ## XMLとROMの配置
 
 XMLの `<romlist>` には `archive` 属性を指定し、ROMごとに `type`、`offset`、
