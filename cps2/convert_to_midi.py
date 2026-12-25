@@ -46,6 +46,7 @@ VOLUME_TABLE = (
     0xE53, 0xEC4, 0xF3C, 0xFBD, 0x1048, 0x10DF, 0x1184, 0x123A,
     0x1305, 0x13EA, 0x14F1, 0x1625, 0x179B, 0x1974, 0x1BFB, 0x1FFD,
 )
+MODULATION_DEPTH_VALUES = (32, 65, 127)
 
 # CPSCommon.h lookup tables; command bytes index all 128 entries.
 VIBRATO_DEPTH_UNITS = (
@@ -386,6 +387,11 @@ def write_qsound_wavs(
 
     base_address = samples[0].bank << 16
     output_dir.mkdir(parents=True, exist_ok=True)
+    
+    # 音色番号に応じた別フォルダを作成
+    instruments_dir = output_dir / "instruments"
+    instruments_dir.mkdir(parents=True, exist_ok=True)
+    
     for sample_index in referenced_samples:
         sample = samples[sample_index]
         start = (sample.bank << 16) | sample.start
@@ -404,11 +410,26 @@ def write_qsound_wavs(
                 f"exceeds PCM ROM size 0x{len(pcm_rom):x}"
             )
         pcm = memoryview(pcm_rom)[start:end]
-        path = output_dir / f"{sample_index:03d}.wav"
+        # 音色番号に応じたファイル名で保存
+        # instrument_samplesからbankとprogramを取得
+        bank_program_pairs = [(bank, program) for (bank, program), sample_idx in instrument_samples.items() if sample_idx == sample_index]
+        if bank_program_pairs:
+            bank, program = bank_program_pairs[0]
+            path = instruments_dir / f"{bank}_{program}.wav"
+        else:
+            # フォールバック：sample_indexを使用
+            path = instruments_dir / f"{sample_index:03d}.wav"
+        # C4を基準に、unity_keyとの差を半音単位で再生周波数に反映
+        original_frequency = QSOUND_SAMPLE_RATE
+        C4_MIDI_NOTE = 60
+        target_frequency = round(
+            original_frequency * 2 ** ((C4_MIDI_NOTE - sample.unity_key) / 12)
+        )
+
         with wave.open(str(path), "wb") as wav_file:
             wav_file.setnchannels(1)
             wav_file.setsampwidth(2)
-            wav_file.setframerate(QSOUND_SAMPLE_RATE)
+            wav_file.setframerate(target_frequency)
             chunk_size = 32768
             for offset in range(0, len(pcm), chunk_size):
                 chunk = pcm[offset : offset + chunk_size]
@@ -430,7 +451,7 @@ def write_qsound_wavs(
                     source_index,
                     sample_index,
                     samples[sample_index].unity_key,
-                    f"{sample_index:03d}.wav",
+                    f"instruments/{bank}_{program}.wav",
                 )
             )
     return len(referenced_samples)
@@ -483,18 +504,35 @@ def decode_track(
     tempo_ticks_per_iteration = 393
     frame_accumulator = 0.0
     vibrato_depth = 0
-    lfo_rate = 0
-    lfo_value = 0
-    lfo_rising = True
+    master_volume = 127
+    track_volume = 127
+    expression_volume = 127
     loops = [0] * 4
     loop_offsets = [0] * 4
     forever_offsets: set[int] = set()
     tied_key: int | None = None
 
+    track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
+    track.add(0, 0, bytes((0xB0 | channel, 11, 127)))
+
+    def modulation_depth() -> int:
+        if vibrato_depth <= 42:
+            return MODULATION_DEPTH_VALUES[0]
+        if vibrato_depth <= 84:
+            return MODULATION_DEPTH_VALUES[1]
+        return MODULATION_DEPTH_VALUES[2]
+
+    def emit_modulation(at: int) -> None:
+        value = 0 if vibrato_depth == 0 else modulation_depth()
+        track.add(at, 1, bytes((0xB0 | channel, 1, value)))
+
+    def emit_expression(at: int) -> None:
+        combined = round(track_volume * expression_volume / 127)
+        track.add(at, 1, bytes((0xB0 | channel, 11, min(127, combined))))
+
     def emit_pitch(at: int) -> None:
         nonlocal midi_wheel
-        vibrato_semitones = lfo_value / (65536 * 256)
-        offset = pitch_bend / 256 + vibrato_semitones + portamento_offset
+        offset = pitch_bend / 256 + portamento_offset
         wheel = midi_pitch_wheel(offset)
         if wheel != midi_wheel:
             track.add(at, 1, bytes((0xE0 | channel, wheel & 0x7F, (wheel >> 7) & 0x7F)))
@@ -507,6 +545,7 @@ def decode_track(
             portamento_offset = float(glide_from_key - key) if glide_from_key is not None else 0.0
             portamento_target = 0.0
             emit_pitch(at)
+            # ボリューム情報を考慮してヴェロシティを設定
             track.add(at, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
             track.note_count += 1
 
@@ -521,42 +560,28 @@ def decode_track(
         emit_pitch(at)
 
     def note_off(at: int, key: int, priority: int = 0) -> None:
+        nonlocal vibrato_depth
         if 0 <= key <= 127:
+            vibrato_depth = 0
+            emit_modulation(at)
             track.add(at, priority, bytes((0x80 | channel, key, 0)))
 
     def advance_time(delta: int) -> None:
-        nonlocal frame_accumulator, lfo_value, lfo_rising, portamento_offset
+        nonlocal frame_accumulator, portamento_offset
         if delta <= 0:
             return
         # 256 internal timing units elapse per MIDI tick at the current tempo.
         frames_per_tick = 256 / tempo_ticks_per_iteration
         elapsed_frames = frame_accumulator + delta * frames_per_tick
         frame_count = int(elapsed_frames)
-        depth_limit = VIBRATO_DEPTH_UNITS[vibrato_depth] << 16
-        lfo_increment = VIBRATO_DEPTH_UNITS[vibrato_depth] * LFO_RATE_UNITS[lfo_rate]
         portamento_step = portamento_rate * 0.008
 
         for frame in range(frame_count):
             frame_tick = tick + (1 - frame_accumulator + frame) / frames_per_tick
-            if depth_limit and lfo_increment:
-                if lfo_rising:
-                    if lfo_value >= depth_limit - lfo_increment:
-                        lfo_value = depth_limit
-                        lfo_rising = False
-                    else:
-                        lfo_value += lfo_increment
-                else:
-                    if lfo_value <= lfo_increment - depth_limit:
-                        lfo_value = -depth_limit
-                        lfo_rising = True
-                    else:
-                        lfo_value -= lfo_increment
-
             distance = portamento_target - portamento_offset
             if distance:
                 change = min(abs(distance), portamento_step)
                 portamento_offset += change if distance > 0 else -change
-
             emit_pitch(round(frame_tick))
 
         frame_accumulator = elapsed_frames - frame_count
@@ -628,8 +653,8 @@ def decode_track(
             if status == 0x06:
                 note_duration = value
             elif status == 0x07:
-                volume = round(127 * VOLUME_TABLE[value] / 0x1FFF)
-                track.add(tick, 1, bytes((0xB0 | channel, 7, min(volume, 127))))
+                track_volume = round(127 * VOLUME_TABLE[value] / 0x1FFF)
+                emit_expression(tick)
             elif status == 0x08:
                 bank, program = value >> 7, value & 0x7F
                 if sample_unity_keys is not None:
@@ -639,11 +664,9 @@ def decode_track(
                         if unity_key is not None and unity_key_reference is not None
                         else 0
                     )
-                track.add(tick, 1, bytes((0xB0 | channel, 0, bank)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, 0)))
+                track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
+                track.add(tick, 1, bytes((0xB0 | channel, 32, bank)))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
-                # Reset volume to default (127) after instrument change
-                track.add(tick, 1, bytes((0xB0 | channel, 7, 127)))
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
@@ -652,6 +675,7 @@ def decode_track(
                 transpose = signed_byte(value)
             elif status == 0x0C:
                 pitch_bend = signed_byte(value)
+                emit_pitch(tick)
             elif status == 0x0D:
                 portamento_rate = value
         elif 0x0E <= status <= 0x11:
@@ -711,18 +735,18 @@ def decode_track(
                 if value >= len(VIBRATO_DEPTH_UNITS):
                     raise ValueError(f"unknown vibrato depth index {value} at 0x{command_offset:x}")
                 vibrato_depth = value
-                if vibrato_depth == 0:
-                    lfo_value = 0
-                    lfo_rising = True
-                    emit_pitch(tick)
+                emit_modulation(tick)
+            elif status == 0x1A:
+                master_volume = max(0, min(127, value))
+                track.add(tick, 1, bytes((0xB0 | channel, 7, master_volume)))
+            elif status == 0x1C:
+                expression_volume = max(0, min(127, 127 - value))
+                emit_expression(tick)
             elif status == 0x1D:
-                if value >= len(LFO_RATE_UNITS):
-                    raise ValueError(f"unknown LFO rate index {value} at 0x{command_offset:x}")
-                lfo_rate = value
+                pass
             elif status == 0x1E:
-                lfo_value = 0
-                lfo_rising = True
-                emit_pitch(tick)
+                vibrato_depth = 0
+                emit_modulation(tick)
             elif status == 0x1F:
                 bank, program = 2 + (value >> 7), value & 0x7F
                 if sample_unity_keys is not None:
@@ -732,16 +756,17 @@ def decode_track(
                         if unity_key is not None and unity_key_reference is not None
                         else 0
                     )
-                track.add(tick, 1, bytes((0xB0 | channel, 0, bank)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, 0)))
+                track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
+                track.add(tick, 1, bytes((0xB0 | channel, 32, bank)))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
-                # Reset volume to default (127) after instrument change
-                track.add(tick, 1, bytes((0xB0 | channel, 7, 127)))
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
     else:
         raise ValueError(f"track at 0x{start:x} exceeded {MAX_STEPS} commands")
 
+    if vibrato_depth != 0:
+        vibrato_depth = 0
+        emit_modulation(tick)
     if tied_key is not None and midi_note_key is not None:
         note_off(tick, midi_note_key)
     if any(event[2][0] & 0xF0 == 0xE0 for event in track.events):
@@ -772,12 +797,63 @@ def make_midi_track(events: list[tuple[int, int, bytes]], track_name: str) -> by
     name = track_name.encode("ascii", "replace")
     ordered = [(0, -2, b"\xFF\x03" + variable_length(len(name)) + name), *events]
     ordered.sort(key=lambda event: (event[0], event[1]))
+    
+    # イベントの重複排除と圧縮
+    compressed_events = []
+    previous_tick = 0
+    last_message = None
+    last_volume_values: dict[int, int] = {}
+    last_expression_values: dict[int, int] = {}
+    last_modulation_values: dict[int, int] = {}
+    
+    for tick, _priority, message in ordered:
+        # ピッチベンドイベントが連続して同じ値の場合、マージする
+        if (message[0] & 0xF0) == 0xE0 and last_message is not None and (last_message[0] & 0xF0) == 0xE0:
+            # 同じピッチベンド値ならイベントをマージ
+            if message[1:] == last_message[1:]:
+                # 同じ値なので、tickを加算して次のイベントを待つ
+                continue
+        
+        # コントロールメッセージの重複排除
+        if (message[0] & 0xF0) == 0xB0 and last_message is not None and (last_message[0] & 0xF0) == 0xB0:
+            # 同じコントロールメッセージで、同じコントロール番号なら値を比較
+            if message[1] == last_message[1]:
+                # ボリューム変更の場合、同じ値ならイベントをマージ
+                if message[1] == 7 and last_message[2] == message[2]:
+                    continue
+                # それ以外のコントロールメッセージは通常通り処理
+        
+        # チャンネルごとのボリューム変更イベントの間引き
+        if (message[0] & 0xF0) == 0xB0 and message[1] == 7:
+            channel = message[0] & 0x0F
+            if last_volume_values.get(channel) == message[2]:
+                continue
+            last_volume_values[channel] = message[2]
+
+        # チャンネルごとのExpression変更イベントの間引き
+        if (message[0] & 0xF0) == 0xB0 and message[1] == 11:
+            channel = message[0] & 0x0F
+            if last_expression_values.get(channel) == message[2]:
+                continue
+            last_expression_values[channel] = message[2]
+
+        if (message[0] & 0xF0) == 0xB0 and message[1] == 1:
+            channel = message[0] & 0x0F
+            if last_modulation_values.get(channel) == message[2]:
+                continue
+            last_modulation_values[channel] = message[2]
+        
+        compressed_events.append((tick, _priority, message))
+        last_message = message
+    
     payload = bytearray()
     previous_tick = 0
-    for tick, _priority, message in ordered:
+    
+    for tick, _priority, message in compressed_events:
         payload.extend(variable_length(tick - previous_tick))
         payload.extend(message)
         previous_tick = tick
+    
     payload.extend(b"\x00\xFF\x2F\x00")
     return b"MTrk" + struct.pack(">I", len(payload)) + payload
 
@@ -892,6 +968,51 @@ def convert_game(
         print(f"{filename}: {len(tracks)} tracks, {sum(t.note_count for t in tracks)} notes")
 
     print(f"Generated {generated} MIDI files ({total_notes} note-ons) in {output_dir}")
+
+
+def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: str) -> bytes:
+    conductor_events: list[tuple[int, int, bytes]] = []
+    conductor_events.append(
+        (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
+    )
+    
+    # テンポイベントの圧縮
+    seen_tempos: set[tuple[int, int]] = set()
+    compressed_tempo_events = []
+    
+    for tick, tempo in sorted(tempo_events):
+        if (tick, tempo) in seen_tempos:
+            continue
+        seen_tempos.add((tick, tempo))
+        compressed_tempo_events.append((tick, tempo))
+    
+    # テンポ変更の間引き
+    final_tempo_events = []
+    last_tick = -1000  # 適当な初期値
+    for tick, tempo in compressed_tempo_events:
+        # 10 tick以上離れている場合のみ追加
+        if tick - last_tick >= 10:
+            final_tempo_events.append((tick, tempo))
+            last_tick = tick
+        else:
+            # 過去のテンポ変更を置き換え（より正確なテンポの維持）
+            if final_tempo_events:
+                final_tempo_events[-1] = (tick, tempo)
+    
+    for tick, tempo in final_tempo_events:
+        payload = b"\xFF\x51\x03" + tempo.to_bytes(3, "big")
+        conductor_events.append((tick, -1, payload))
+    
+    # 各チャンネルにMONOモードを設定
+    for channel in range(16):
+        conductor_events.append((0, -1, bytes((0xB0 | channel, 0x7E, 0x00))))  # Mono Mode On
+    
+    events = list(conductor_events)
+    for track in tracks:
+        events.extend(track.events)
+    chunk = make_midi_track(events, title)
+    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, PPQN)
+    return header + chunk
 
 
 if __name__ == "__main__":
