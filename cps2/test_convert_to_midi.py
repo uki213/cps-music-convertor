@@ -131,6 +131,33 @@ class ProgramModulationTests(unittest.TestCase):
         self.assertFalse(pitch_wheels)
 
 
+class GlobalTransposeTests(unittest.TestCase):
+    def test_transpose_command_can_be_shared_with_other_tracks(self) -> None:
+        source_track, _ = convert_to_midi.decode_track(
+            bytes((0x0A, 2, 0x17)),
+            0,
+            0,
+            "source",
+        )
+        target_sequence = bytes((0x04, 5, 0xE1, 0x17))
+        target_track, _ = convert_to_midi.decode_track(
+            target_sequence,
+            0,
+            1,
+            "target",
+            global_transpose_timeline=tuple(source_track.global_transpose_events),
+        )
+
+        note_ons = [
+            message[1]
+            for _, _, message in target_track.events
+            if message[0] == 0x91
+        ]
+
+        self.assertEqual(source_track.global_transpose_events, [(0, 2)])
+        self.assertEqual(note_ons, [62])
+
+
 class PanVolumeCompensationTests(unittest.TestCase):
     def test_multiplier_is_unity_at_center_and_configured_at_edges(self) -> None:
         self.assertEqual(convert_to_midi.pan_volume_multiplier(64, 0.7), 1.0)

@@ -96,6 +96,7 @@ class Track:
     channel: int
     events: list[tuple[int, int, bytes]] = field(default_factory=list)
     note_count: int = 0
+    global_transpose_events: list[tuple[int, int]] = field(default_factory=list)
 
     def add(self, tick: int, priority: int, payload: bytes) -> None:
         self.events.append((tick, priority, payload))
@@ -576,6 +577,7 @@ def decode_track(
     program_modulation_enabled: dict[tuple[int, int], bool] | None = None,
     program_modulation_advance_ms: dict[tuple[int, int], int] | None = None,
     pan_edge_volume: float = 1.0,
+    global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
@@ -587,6 +589,8 @@ def decode_track(
     note_duration = 0xFF
     transpose = 0
     global_transpose = 0
+    global_transpose_index = 0
+    shared_global_transpose = 0
     instrument_transpose = 0
     program_transpose = 0
     pitch_vibrato_enabled = False
@@ -612,6 +616,18 @@ def decode_track(
     loop_offsets = [0] * 4
     forever_offsets: set[int] = set()
     tied_key: int | None = None
+
+    def active_global_transpose(at: int) -> int:
+        nonlocal global_transpose_index, shared_global_transpose
+        if global_transpose_timeline is None:
+            return global_transpose
+        while (
+            global_transpose_index < len(global_transpose_timeline)
+            and global_transpose_timeline[global_transpose_index][0] <= at
+        ):
+            shared_global_transpose = global_transpose_timeline[global_transpose_index][1]
+            global_transpose_index += 1
+        return shared_global_transpose
 
     track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
     initial_expression = round(127 * (100 + expression_boost_percent) / 100)
@@ -778,7 +794,12 @@ def decode_track(
             delta = DELTA_TABLE[table][delta_index]
             if status & 0x1F:
                 key = (status & 0x1F) + OCTAVE_TABLE[note_state & 0x0F] - 1
-                key += transpose + global_transpose + instrument_transpose + program_transpose
+                key += (
+                    transpose
+                    + active_global_transpose(tick)
+                    + instrument_transpose
+                    + program_transpose
+                )
                 duration = (delta * note_duration) >> 8
                 is_tied = bool(note_state & 0x40)
                 if is_tied:
@@ -846,6 +867,7 @@ def decode_track(
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
                 global_transpose = signed_byte(value)
+                track.global_transpose_events.append((tick, global_transpose))
             elif status == 0x0B:
                 transpose = signed_byte(value)
             elif status == 0x0C:
@@ -1137,30 +1159,52 @@ def convert_game(
         if flags & 0x80:
             raise ValueError(f"song code 0x{code:02x} has an invalid sequence header")
 
-        tracks: list[Track] = []
-        tempo_events: list[tuple[int, int]] = []
+        track_specs: list[tuple[int, int]] = []
         for slot in range(16):
             relative_offset = read_u16(data, song_offset + 1 + slot * 2)
             if relative_offset == 0:
                 continue
-            track_start = song_offset + relative_offset
-            track, tempos = decode_track(
-                data,
-                track_start,
-                slot,
-                f"Track {slot + 1:02d}",
-                sample_unity_keys,
-                unity_key_reference,
-                expression_offset,
-                bank_lsb_offset,
-                expression_boost_percent,
-                metadata.program_transposes,
-                metadata.program_modulation_enabled,
-                metadata.program_modulation_advance_ms,
-                pan_edge_volume,
+            track_specs.append((slot, song_offset + relative_offset))
+
+        def decode_song_tracks(
+            global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
+        ) -> tuple[list[Track], list[tuple[int, int]]]:
+            song_tracks: list[Track] = []
+            song_tempo_events: list[tuple[int, int]] = []
+            for slot, track_start in track_specs:
+                track, tempos = decode_track(
+                    data,
+                    track_start,
+                    slot,
+                    f"Track {slot + 1:02d}",
+                    sample_unity_keys,
+                    unity_key_reference,
+                    expression_offset,
+                    bank_lsb_offset,
+                    expression_boost_percent,
+                    metadata.program_transposes,
+                    metadata.program_modulation_enabled,
+                    metadata.program_modulation_advance_ms,
+                    pan_edge_volume,
+                    global_transpose_timeline,
+                )
+                song_tracks.append(track)
+                song_tempo_events.extend(tempos)
+            return song_tracks, song_tempo_events
+
+        tracks, tempo_events = decode_song_tracks()
+        global_transpose_timeline = tuple(
+            sorted(
+                (
+                    event
+                    for track in tracks
+                    for event in track.global_transpose_events
+                ),
+                key=lambda event: event[0],
             )
-            tracks.append(track)
-            tempo_events.extend(tempos)
+        )
+        if global_transpose_timeline:
+            tracks, tempo_events = decode_song_tracks(global_transpose_timeline)
 
         filename = f"{code:02x}_{safe_filename(title)}.mid"
         (output_dir / filename).write_bytes(midi_file(tracks, tempo_events, title))
