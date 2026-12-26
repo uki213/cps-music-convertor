@@ -9,6 +9,10 @@
         <rom type="pcm" offset="0x000000">xmn.11m</rom>
         <rom type="pcm" offset="0x200000">xmn.12m</rom>
     </romlist>
+    <midi>
+        <transpose prg="25" bank="0" value="-12" modulation="false" />
+        <modulation prg="24" bank="0" value="false" advance-time="32" />
+    </midi>
     <titlelist>
         <title code="0x1a">QSound Logo</title>
         <title code="0x1c">Opening Title</title>

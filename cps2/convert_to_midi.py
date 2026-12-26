@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import re
 import struct
 import wave
@@ -21,6 +22,7 @@ WAV_DIR = BASE_DIR / "wav"
 QSOUND_SAMPLE_RATE = 24038
 SEQUENCE_TABLE = 0x9005
 PPQN = 48
+MUSIC_FRAME_RATE_HZ = 62.5
 MAX_STEPS = 100_000
 NOTE_VELOCITY = 127
 
@@ -47,6 +49,7 @@ VOLUME_TABLE = (
     0x1305, 0x13EA, 0x14F1, 0x1625, 0x179B, 0x1974, 0x1BFB, 0x1FFD,
 )
 MODULATION_DEPTH_VALUES = (32, 65, 127)
+DEFAULT_LFO_RATE_INDEX = 100
 
 # CPSCommon.h lookup tables; command bytes index all 128 entries.
 VIBRATO_DEPTH_UNITS = (
@@ -105,6 +108,9 @@ class GameMetadata:
     code_roms: tuple[tuple[int, str], ...]
     pcm_roms: tuple[tuple[int, str], ...]
     titles: dict[int, str]
+    program_transposes: dict[tuple[int, int], int]
+    program_modulation_enabled: dict[tuple[int, int], bool]
+    program_modulation_advance_ms: dict[tuple[int, int], int]
     instrument_table_offset: int | None
     instrument_banks: int | None
     instrument_table_format: str
@@ -201,12 +207,76 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         titles[code] = name
     if not titles:
         raise ValueError(f"no <title> entries in {xml_path}")
+
+    program_transposes: dict[tuple[int, int], int] = {}
+    midi_element = root.find("midi")
+    if midi_element is not None:
+        for transpose_element in midi_element.findall("transpose"):
+            try:
+                bank = int(transpose_element.get("bank", ""), 0)
+                program = int(transpose_element.get("prg", ""), 0)
+                transpose = int(transpose_element.get("value", ""), 0)
+            except ValueError as error:
+                raise ValueError(f"invalid MIDI transpose entry in {xml_path}") from error
+            if not 0 <= bank <= 3 or not 0 <= program <= 127 or not -127 <= transpose <= 127:
+                raise ValueError(f"MIDI transpose bank, prg, or value is out of range in {xml_path}")
+            key = (bank, program)
+            if key in program_transposes:
+                raise ValueError(
+                    f"duplicate MIDI transpose for bank {bank}, prg {program} in {xml_path}"
+                )
+            program_transposes[key] = transpose
+
+    program_modulation_enabled: dict[tuple[int, int], bool] = {}
+    program_modulation_advance_ms: dict[tuple[int, int], int] = {}
+    if midi_element is not None:
+        def add_modulation_rule(element: ET.Element, value: str) -> None:
+            try:
+                bank = int(element.get("bank", ""), 0)
+                program = int(element.get("prg", ""), 0)
+            except ValueError as error:
+                raise ValueError(f"invalid MIDI modulation entry in {xml_path}") from error
+            normalized_value = value.strip().lower()
+            if normalized_value not in ("true", "false"):
+                raise ValueError(f"invalid MIDI modulation value {value!r} in {xml_path}")
+            if not 0 <= bank <= 3 or not 0 <= program <= 127:
+                raise ValueError(f"MIDI modulation bank or prg is out of range in {xml_path}")
+            key = (bank, program)
+            if key in program_modulation_enabled:
+                raise ValueError(
+                    f"duplicate MIDI modulation for bank {bank}, prg {program} in {xml_path}"
+                )
+            program_modulation_enabled[key] = normalized_value == "true"
+            advance_time = element.get("advance-time")
+            if advance_time is not None:
+                try:
+                    advance_ms = int(advance_time.strip(), 10)
+                except ValueError as error:
+                    raise ValueError(
+                        f"invalid MIDI modulation advance-time {advance_time!r} in {xml_path}"
+                    ) from error
+                if advance_ms <= 0:
+                    raise ValueError(
+                        f"MIDI modulation advance-time must be positive in {xml_path}"
+                    )
+                program_modulation_advance_ms[key] = advance_ms
+
+        for transpose_element in midi_element.findall("transpose"):
+            modulation_value = transpose_element.get("modulation")
+            if modulation_value is not None:
+                add_modulation_rule(transpose_element, modulation_value)
+        for modulation_element in midi_element.findall("modulation"):
+            add_modulation_rule(modulation_element, modulation_element.get("value", ""))
+
     return GameMetadata(
         archive=archive,
         name=root.findtext("name", "").strip(),
         code_roms=tuple(code_roms),
         pcm_roms=tuple(pcm_roms),
         titles=titles,
+        program_transposes=program_transposes,
+        program_modulation_enabled=program_modulation_enabled,
+        program_modulation_advance_ms=program_modulation_advance_ms,
         instrument_table_offset=table_values["instrument_table_offset"],
         instrument_banks=instrument_banks,
         instrument_table_format=instrument_table_format,
@@ -494,6 +564,9 @@ def decode_track(
     expression_offset: int = 0,
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
+    program_transposes: dict[tuple[int, int], int] | None = None,
+    program_modulation_enabled: dict[tuple[int, int], bool] | None = None,
+    program_modulation_advance_ms: dict[tuple[int, int], int] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     track = Track(name=name, channel=channel)
     tempo_events: list[tuple[int, int]] = []
@@ -504,15 +577,23 @@ def decode_track(
     transpose = 0
     global_transpose = 0
     instrument_transpose = 0
+    program_transpose = 0
+    pitch_vibrato_enabled = False
+    pitch_vibrato_interval_frames: int | None = None
+    vibrato_frames_since_emit = 0
     pitch_bend = 0
     portamento_rate = 0
     portamento_offset = 0.0
     portamento_target = 0.0
     midi_wheel = 8192
+    midi_base_wheel = 8192
     midi_note_key: int | None = None
     tempo_ticks_per_iteration = 393
     frame_accumulator = 0.0
     vibrato_depth = 0
+    lfo_rate = DEFAULT_LFO_RATE_INDEX
+    lfo_phase = 0.0
+    pending_vibrato_off_tick: int | None = None
     track_volume = 127
     expression_volume = 127
     loops = [0] * 4
@@ -533,8 +614,11 @@ def decode_track(
         return MODULATION_DEPTH_VALUES[2]
 
     def emit_modulation(at: int) -> None:
-        value = 0 if vibrato_depth == 0 else modulation_depth()
-        track.add(at, 1, bytes((0xB0 | channel, 1, value)))
+        if pitch_vibrato_enabled:
+            emit_pitch(at)
+        else:
+            value = 0 if vibrato_depth == 0 else modulation_depth()
+            track.add(at, 1, bytes((0xB0 | channel, 1, value)))
 
     def emit_expression(at: int) -> None:
         base_expression = round(track_volume * expression_volume / 127)
@@ -542,13 +626,55 @@ def decode_track(
         combined += expression_offset
         track.add(at, 1, bytes((0xB0 | channel, 11, max(0, min(127, combined)))))
 
-    def emit_pitch(at: int) -> None:
-        nonlocal midi_wheel
-        offset = pitch_bend / 256 + portamento_offset
-        wheel = midi_pitch_wheel(offset)
+    def emit_pitch(at: int, frame_update: bool = False) -> None:
+        nonlocal midi_wheel, midi_base_wheel, vibrato_frames_since_emit
+        vibrato_offset = 0.0
+        vibrato_active = pitch_vibrato_enabled and vibrato_depth and lfo_rate
+        if vibrato_active:
+            phase = lfo_phase % (4 * 65536)
+            if phase < 65536:
+                waveform = phase / 65536
+            elif phase < 3 * 65536:
+                waveform = 2 - phase / 65536
+            else:
+                waveform = phase / 65536 - 4
+            vibrato_offset = waveform * VIBRATO_DEPTH_UNITS[vibrato_depth] / 256
+        base_wheel = midi_pitch_wheel(pitch_bend / 256 + portamento_offset)
+        wheel = midi_pitch_wheel(pitch_bend / 256 + portamento_offset + vibrato_offset)
+        if frame_update and vibrato_active and pitch_vibrato_interval_frames is not None:
+            vibrato_frames_since_emit += 1
+            interval_reached = vibrato_frames_since_emit >= pitch_vibrato_interval_frames
+            base_changed = base_wheel != midi_base_wheel
+            if not interval_reached and not base_changed:
+                return
+            vibrato_frames_since_emit = 0
+        else:
+            vibrato_frames_since_emit = 0
+        midi_base_wheel = base_wheel
         if wheel != midi_wheel:
             track.add(at, 1, bytes((0xE0 | channel, wheel & 0x7F, (wheel >> 7) & 0x7F)))
             midi_wheel = wheel
+
+    def select_program_modulation(bank: int, program: int, at: int) -> None:
+        nonlocal pitch_vibrato_enabled, pitch_vibrato_interval_frames
+        nonlocal vibrato_frames_since_emit
+        use_pitch_vibrato = not (program_modulation_enabled or {}).get((bank, program), True)
+        advance_ms = (program_modulation_advance_ms or {}).get((bank, program))
+        pitch_vibrato_interval_frames = (
+            max(1, math.ceil(advance_ms * MUSIC_FRAME_RATE_HZ / 1000))
+            if use_pitch_vibrato and advance_ms is not None
+            else None
+        )
+        vibrato_frames_since_emit = 0
+        if use_pitch_vibrato == pitch_vibrato_enabled:
+            return
+        pitch_vibrato_enabled = use_pitch_vibrato
+        if pitch_vibrato_enabled:
+            track.add(at, 1, bytes((0xB0 | channel, 1, 0)))
+            emit_pitch(at)
+        else:
+            emit_pitch(at)
+            emit_modulation(at)
 
     def note_on(at: int, key: int, glide_from_key: int | None = None) -> None:
         nonlocal midi_note_key, portamento_offset, portamento_target
@@ -572,14 +698,19 @@ def decode_track(
         emit_pitch(at)
 
     def note_off(at: int, key: int, priority: int = 0) -> None:
-        nonlocal vibrato_depth
+        nonlocal vibrato_depth, pending_vibrato_off_tick
         if 0 <= key <= 127:
-            vibrato_depth = 0
-            emit_modulation(at)
+            if pitch_vibrato_enabled and vibrato_depth and at > tick:
+                pending_vibrato_off_tick = at
+            else:
+                vibrato_depth = 0
+                pending_vibrato_off_tick = None
+                emit_modulation(at)
             track.add(at, priority, bytes((0x80 | channel, key, 0)))
 
     def advance_time(delta: int) -> None:
-        nonlocal frame_accumulator, portamento_offset
+        nonlocal frame_accumulator, portamento_offset, lfo_phase
+        nonlocal vibrato_depth, pending_vibrato_off_tick
         if delta <= 0:
             return
         # 256 internal timing units elapse per MIDI tick at the current tempo.
@@ -590,12 +721,24 @@ def decode_track(
 
         for frame in range(frame_count):
             frame_tick = tick + (1 - frame_accumulator + frame) / frames_per_tick
+            lfo_phase = (lfo_phase + LFO_RATE_UNITS[lfo_rate]) % (4 * 65536)
             distance = portamento_target - portamento_offset
             if distance:
                 change = min(abs(distance), portamento_step)
                 portamento_offset += change if distance > 0 else -change
-            emit_pitch(round(frame_tick))
+            if pending_vibrato_off_tick is not None and frame_tick >= pending_vibrato_off_tick:
+                vibrato_depth = 0
+                reset_tick = pending_vibrato_off_tick
+                pending_vibrato_off_tick = None
+                emit_modulation(reset_tick)
+            emit_pitch(round(frame_tick), frame_update=True)
 
+        interval_end = tick + delta
+        if pending_vibrato_off_tick is not None and pending_vibrato_off_tick <= interval_end:
+            vibrato_depth = 0
+            reset_tick = pending_vibrato_off_tick
+            pending_vibrato_off_tick = None
+            emit_modulation(reset_tick)
         frame_accumulator = elapsed_frames - frame_count
 
     for _ in range(MAX_STEPS):
@@ -619,7 +762,7 @@ def decode_track(
             delta = DELTA_TABLE[table][delta_index]
             if status & 0x1F:
                 key = (status & 0x1F) + OCTAVE_TABLE[note_state & 0x0F] - 1
-                key += transpose + global_transpose + instrument_transpose
+                key += transpose + global_transpose + instrument_transpose + program_transpose
                 duration = (delta * note_duration) >> 8
                 is_tied = bool(note_state & 0x40)
                 if is_tied:
@@ -657,7 +800,9 @@ def decode_track(
             pos += 2
             if tempo:
                 tempo_ticks_per_iteration = tempo
-                micros_per_quarter = round(((PPQN << 8) / tempo) / 62.5 * 1_000_000)
+                micros_per_quarter = round(
+                    ((PPQN << 8) / tempo) / MUSIC_FRAME_RATE_HZ * 1_000_000
+                )
                 tempo_events.append((tick, micros_per_quarter))
         elif status in (0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D):
             value = data[pos]
@@ -669,6 +814,7 @@ def decode_track(
                 emit_expression(tick)
             elif status == 0x08:
                 bank, program = value >> 7, value & 0x7F
+                program_transpose = (program_transposes or {}).get((bank, program), 0)
                 if sample_unity_keys is not None:
                     unity_key = sample_unity_keys.get((bank, program))
                     instrument_transpose = (
@@ -679,6 +825,7 @@ def decode_track(
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
+                select_program_modulation(bank, program, tick)
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
@@ -748,6 +895,10 @@ def decode_track(
                     raise ValueError(f"unknown vibrato depth index {value} at 0x{command_offset:x}")
                 vibrato_depth = value
                 emit_modulation(tick)
+            elif status == 0x1A:
+                if value >= len(LFO_RATE_UNITS):
+                    raise ValueError(f"unknown LFO rate index {value} at 0x{command_offset:x}")
+                lfo_rate = value
             elif status == 0x1C:
                 expression_volume = max(0, min(127, 127 - value))
                 emit_expression(tick)
@@ -755,9 +906,11 @@ def decode_track(
                 pass
             elif status == 0x1E:
                 vibrato_depth = 0
+                pending_vibrato_off_tick = None
                 emit_modulation(tick)
             elif status == 0x1F:
                 bank, program = 2 + (value >> 7), value & 0x7F
+                program_transpose = (program_transposes or {}).get((bank, program), 0)
                 if sample_unity_keys is not None:
                     unity_key = sample_unity_keys.get((bank, program))
                     instrument_transpose = (
@@ -768,6 +921,7 @@ def decode_track(
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
                 track.add(tick, 1, bytes((0xC0 | channel, program)))
+                select_program_modulation(bank, program, tick)
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
     else:
@@ -775,6 +929,7 @@ def decode_track(
 
     if vibrato_depth != 0:
         vibrato_depth = 0
+        pending_vibrato_off_tick = None
         emit_modulation(tick)
     if tied_key is not None and midi_note_key is not None:
         note_off(tick, midi_note_key)
@@ -819,12 +974,16 @@ def make_midi_track(events: list[tuple[int, int, bytes]], track_name: str) -> by
         # ピッチベンドイベントが連続して同じ値の場合、マージする
         if (message[0] & 0xF0) == 0xE0 and last_message is not None and (last_message[0] & 0xF0) == 0xE0:
             # 同じピッチベンド値ならイベントをマージ
-            if message[1:] == last_message[1:]:
+            if message == last_message:
                 # 同じ値なので、tickを加算して次のイベントを待つ
                 continue
         
         # コントロールメッセージの重複排除
-        if (message[0] & 0xF0) == 0xB0 and last_message is not None and (last_message[0] & 0xF0) == 0xB0:
+        if (
+            (message[0] & 0xF0) == 0xB0
+            and last_message is not None
+            and message[0] == last_message[0]
+        ):
             # 同じコントロールメッセージで、同じコントロール番号なら値を比較
             if message[1] == last_message[1]:
                 # ボリューム変更の場合、同じ値ならイベントをマージ
@@ -872,7 +1031,7 @@ def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: s
     conductor_events.append(
         (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
     )
-    conductor_events.append((0, -2, b"\xF0\x06\x7F\x7F\x04\x01\x00\x7F\xF7"))
+    conductor_events.append((0, -2, b"\xF0\x07\x7F\x7F\x04\x01\x00\x7F\xF7"))
     seen_tempos: set[tuple[int, int]] = set()
     for tick, tempo in sorted(tempo_events):
         if (tick, tempo) in seen_tempos:
@@ -975,6 +1134,9 @@ def convert_game(
                 expression_offset,
                 bank_lsb_offset,
                 expression_boost_percent,
+                metadata.program_transposes,
+                metadata.program_modulation_enabled,
+                metadata.program_modulation_advance_ms,
             )
             tracks.append(track)
             tempo_events.extend(tempos)
@@ -993,7 +1155,7 @@ def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: s
     conductor_events.append(
         (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
     )
-    conductor_events.append((0, -2, b"\xF0\x06\x7F\x7F\x04\x01\x00\x7F\xF7"))
+    conductor_events.append((0, -2, b"\xF0\x07\x7F\x7F\x04\x01\x00\x7F\xF7"))
     
     # テンポイベントの圧縮
     seen_tempos: set[tuple[int, int]] = set()
