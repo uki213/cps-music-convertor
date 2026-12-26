@@ -10,8 +10,18 @@
         <rom type="pcm" offset="0x200000">xmn.12m</rom>
     </romlist>
     <midi>
-        <transpose prg="25" bank="0" value="-12" modulation="false" />
-        <modulation prg="24" bank="0" value="false" advance-time="32" />
+        <transpose prg="25" bank="0" value="-12"  />
+        <transpose prg="27" bank="0" value="-12"  />
+        <transpose prg="0" bank="0" value="24" />
+        <transpose prg="1" bank="0" value="23" />
+        <transpose prg="2" bank="0" value="20" />
+        <transpose prg="3" bank="0" value="8" />
+        <transpose prg="4" bank="0" value="15" />
+        <transpose prg="5" bank="0" value="-6" />
+        <transpose prg="6" bank="0" value="19" />
+        <transpose prg="11" bank="0" value="3" />
+        <transpose prg="60" bank="0" value="22" />
+        <!-- modulation prg="24" bank="0" value="false" advance-time="32" /-->
     </midi>
     <titlelist>
         <title code="0x1a">QSound Logo</title>
