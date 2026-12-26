@@ -1,21 +1,26 @@
-def get_initial_master_volume(mid_file, target_tick, default_vol=127):
-    """指定tickより前に設定されている最新のGM Master Volume (MSB) を取得する"""
-    current_vol = default_vol
-    abs_tick = 0
+import sys
+import os
+import argparse
+import mido
 
-    # 全トラックを時間順にマージして検索
+def get_tick_from_sec(mid_file, target_sec):
+    """テンポ変化を考慮して指定秒数に対応する絶対tickを求める"""
+    tpb = mid_file.ticks_per_beat
+    tempo = 500000  # デフォルト 120 BPM
+    current_sec = 0.0
+    current_tick = 0
+
     for msg in mido.merge_tracks(mid_file.tracks):
-        abs_tick += msg.time
-        if abs_tick > target_tick:
-            break
-        # GM Master Volume: F0 7F 7F 04 01 [LSB] [MSB] F7
-        # midoのmsg.dataは先頭のF0と末尾のF7を除いたタプル
-        if msg.type == 'sysex' and len(msg.data) >= 6:
-            d = msg.data
-            if d[0] == 0x7F and d[1] == 0x7F and d[2] == 0x04 and d[3] == 0x01:
-                current_vol = d[5]  # MSBを取得
+        delta_sec = mido.tick2second(msg.time, tpb, tempo)
+        if current_sec + delta_sec >= target_sec:
+            remain_sec = target_sec - current_sec
+            return current_tick + int(mido.second2tick(remain_sec, tpb, tempo))
+        current_sec += delta_sec
+        current_tick += msg.time
+        if msg.type == 'set_tempo':
+            tempo = msg.tempo
 
-    return current_vol
+    return current_tick
 
 def master_fade_out_smf(input_path, output_path, fade_sec=5.0, steps=24, curve="exp"):
     mid = mido.MidiFile(input_path)
@@ -26,20 +31,15 @@ def master_fade_out_smf(input_path, output_path, fade_sec=5.0, steps=24, curve="
         return False
 
     fade_start_sec = max(0.0, total_sec - fade_sec)
-    fade_start_tick = get_tick_from_sec(mid, fade_start_sec)
-
-    # ★ フェード開始直前のマスターボリュームを取得（未設定なら127）
-    start_vol = get_initial_master_volume(mid, fade_start_tick, default_vol=127)
-
     fade_events = []
     last_vol = None
 
     for i in range(steps + 1):
         ratio = i / steps
         if curve == "exp":
-            vol = int(round(start_vol * ((1.0 - ratio) ** 2)))
+            vol = int(round(127 * ((1.0 - ratio) ** 2)))
         else:
-            vol = int(round(start_vol * (1.0 - ratio)))
+            vol = int(round(127 * (1.0 - ratio)))
 
         if vol == last_vol:
             continue
@@ -47,10 +47,11 @@ def master_fade_out_smf(input_path, output_path, fade_sec=5.0, steps=24, curve="
 
         t_sec = fade_start_sec + (fade_sec * ratio)
         t_tick = get_tick_from_sec(mid, t_sec)
+        # GM Master Volume: F0 7F 7F 04 01 00 [MSB] F7
         msg = mido.Message('sysex', data=[0x7F, 0x7F, 0x04, 0x01, 0x00, vol])
         fade_events.append((t_tick, msg))
 
-    # トラック0にマージ（既存処理と同じ）
+    # トラック0にマージ
     target_track = mid.tracks[0]
     existing_events = []
     abs_tick = 0
@@ -72,5 +73,40 @@ def master_fade_out_smf(input_path, output_path, fade_sec=5.0, steps=24, curve="
     mid.tracks[0] = new_track
     mid.save(output_path)
 
-    print(f"  [完了] {os.path.basename(output_path)} (開始音量: {start_vol} → 0 / 総時間: {total_sec:.2f}秒 / 挿入: {len(fade_events)}イベント)")
+    print(f"  [完了] {os.path.basename(output_path)} (総時間: {total_sec:.2f}秒 / 挿入: {len(fade_events)}イベント)")
     return True
+
+def main():
+    parser = argparse.ArgumentParser(description="SMFファイルの末尾をGM Master Volumeで一括フェードアウトします。")
+    parser.add_argument("files", nargs="+", help="処理するSMFファイル（複数指定・D&D可）")
+    parser.add_argument("-s", "--sec", type=float, default=5.0, help="フェードアウト秒数 (デフォルト: 5.0)")
+    parser.add_argument("-n", "--steps", type=int, default=24, help="段階数 (デフォルト: 24)")
+    parser.add_argument("-c", "--curve", choices=["linear", "exp"], default="exp", help="カーブ形状 (デフォルト: exp)")
+    parser.add_argument("-o", "--suffix", default="_fade", help="出力ファイル名の接尾辞 (デフォルト: _fade)")
+    args = parser.parse_args()
+
+    success_count = 0
+    for file_path in args.files:
+        if not os.path.isfile(file_path):
+            print(f"[エラー] ファイルが見つかりません: {file_path}")
+            continue
+
+        base, ext = os.path.splitext(file_path)
+        if ext.lower() not in (".mid", ".midi", ".smf"):
+            print(f"[スキップ] 非対応の拡張子です: {file_path}")
+            continue
+
+        output_path = f"{base}{args.suffix}{ext}"
+        try:
+            if master_fade_out_smf(file_path, output_path, args.sec, args.steps, args.curve):
+                success_count += 1
+        except Exception as e:
+            print(f"  [エラー] {os.path.basename(file_path)}: {e}")
+
+    print(f"\n処理終了: {success_count} / {len(args.files)} ファイルを変換しました。")
+
+if __name__ == "__main__":
+    main()
+    # ドラッグ＆ドロップで開いた際に結果を確認できるよう一時停止
+    if len(sys.argv) > 1 and os.name == 'nt':
+        input("\nEnterキーを押して終了します...")
