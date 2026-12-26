@@ -48,6 +48,15 @@ Expression合成値を1.2倍し、その後に`--cc11-offset`の加算値を適�
 python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --cc11-boost-percent 20
 ```
 
+パン位置に応じたCC11補正は既定では無効です。補正する場合は
+`--pan-edge-volume`に1.0未満の倍率を指定します。指定した倍率が左右端
+（CC10=0/126）で適用され、中央（CC10=64）との間は直線的に補間されます。
+例えば`0.7`なら、左右端でCC11を0.7倍にします。`1.0`は補正なしです。
+
+```powershell
+python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --pan-edge-volume 0.7
+```
+
 プログラムチェンジのBank LSBに加算する場合は、`--bank-lsb-offset`
 を指定します。既定値は`2`で、`bank + offset`を0～127へクランプします。
 Bank MSBは124のままです。
@@ -126,6 +135,7 @@ GM Master Volumeは各MIDIファイルの先頭で127（最大）に設定しま
 トラック音量（`0x07`）とトレモロ深度（`0x1C`）はCC11へ出力します。
 トラック音量とトレモロは
 `trackVolume * expression / 127`として合成し、プログラムチェンジではリセットしません。
+このCC11値にパン位置の補正を適用し、中央から左右端へ離れるほど直線的に減衰させます。
 CPS-2の符号付きピッチベンドはMIDIピッチホイールに変換します。また、
 ポルタメントレートはタイでつながる音符間の連続的なピッチホイール変化として
 出力します。ビブラートは通常MIDI CC1（モジュレーション）へ量子化し、

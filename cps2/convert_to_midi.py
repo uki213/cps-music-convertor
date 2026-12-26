@@ -554,6 +554,14 @@ def midi_pitch_wheel(semitones: float) -> int:
     return max(0, min(16383, round(8192 + semitones * (8192 / 18))))
 
 
+def pan_volume_multiplier(pan: int, edge_volume: float) -> float:
+    if pan <= 64:
+        edge_distance = (64 - pan) / 64
+    else:
+        edge_distance = min(1.0, (pan - 64) / 62)
+    return 1.0 - (1.0 - edge_volume) * edge_distance
+
+
 def decode_track(
     data: bytes,
     start: int,
@@ -567,7 +575,10 @@ def decode_track(
     program_transposes: dict[tuple[int, int], int] | None = None,
     program_modulation_enabled: dict[tuple[int, int], bool] | None = None,
     program_modulation_advance_ms: dict[tuple[int, int], int] | None = None,
+    pan_edge_volume: float = 1.0,
 ) -> tuple[Track, list[tuple[int, int]]]:
+    if not 0.0 <= pan_edge_volume <= 1.0:
+        raise ValueError("pan edge volume must be between 0.0 and 1.0")
     track = Track(name=name, channel=channel)
     tempo_events: list[tuple[int, int]] = []
     pos = start
@@ -596,6 +607,7 @@ def decode_track(
     pending_vibrato_off_tick: int | None = None
     track_volume = 127
     expression_volume = 127
+    pan = 64
     loops = [0] * 4
     loop_offsets = [0] * 4
     forever_offsets: set[int] = set()
@@ -604,6 +616,9 @@ def decode_track(
     track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
     initial_expression = round(127 * (100 + expression_boost_percent) / 100)
     initial_expression += expression_offset
+    initial_expression = round(
+        initial_expression * pan_volume_multiplier(pan, pan_edge_volume)
+    )
     track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, initial_expression)))))
 
     def modulation_depth() -> int:
@@ -624,6 +639,7 @@ def decode_track(
         base_expression = round(track_volume * expression_volume / 127)
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
         combined += expression_offset
+        combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
         track.add(at, 1, bytes((0xB0 | channel, 11, max(0, min(127, combined)))))
 
     def emit_pitch(at: int, frame_update: bool = False) -> None:
@@ -884,6 +900,7 @@ def decode_track(
             if pan:
                 pan -= 1
             track.add(tick, 1, bytes((0xB0 | channel, 10, pan)))
+            emit_expression(tick)
             pos += 1
         elif status in (0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23):
             if pos >= len(data):
@@ -1059,11 +1076,14 @@ def convert_game(
     expression_offset: int = 0,
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
+    pan_edge_volume: float = 1.0,
 ) -> None:
     if unity_key_reference is not None and not 0 <= unity_key_reference <= 127:
         raise ValueError("unity key reference must be between 0 and 127")
     if expression_boost_percent < 0:
         raise ValueError("CC11 boost percentage must not be negative")
+    if not 0.0 <= pan_edge_volume <= 1.0:
+        raise ValueError("pan edge volume must be between 0.0 and 1.0")
     metadata = read_game_metadata(xml_path)
     data = load_code_rom(metadata)
     wav_count = 0
@@ -1137,6 +1157,7 @@ def convert_game(
                 metadata.program_transposes,
                 metadata.program_modulation_enabled,
                 metadata.program_modulation_advance_ms,
+                pan_edge_volume,
             )
             tracks.append(track)
             tempo_events.extend(tempos)
@@ -1230,6 +1251,13 @@ if __name__ == "__main__":
         metavar="PERCENT",
         help="increase CC11 Expression by this percentage before applying --cc11-offset",
     )
+    parser.add_argument(
+        "--pan-edge-volume",
+        type=float,
+        default=1.0,
+        metavar="MULTIPLIER",
+        help="CC11 multiplier at hard left/right pan (default: 1.0; linearly interpolated from center)",
+    )
     arguments = parser.parse_args()
     convert_game(
         arguments.game_xml,
@@ -1238,4 +1266,5 @@ if __name__ == "__main__":
         arguments.expression_offset,
         arguments.bank_lsb_offset,
         arguments.cc11_boost_percent,
+        arguments.pan_edge_volume,
     )

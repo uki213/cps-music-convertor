@@ -131,6 +131,55 @@ class ProgramModulationTests(unittest.TestCase):
         self.assertFalse(pitch_wheels)
 
 
+class PanVolumeCompensationTests(unittest.TestCase):
+    def test_multiplier_is_unity_at_center_and_configured_at_edges(self) -> None:
+        self.assertEqual(convert_to_midi.pan_volume_multiplier(64, 0.7), 1.0)
+        self.assertEqual(convert_to_midi.pan_volume_multiplier(0, 0.7), 0.7)
+        self.assertEqual(convert_to_midi.pan_volume_multiplier(126, 0.7), 0.7)
+        self.assertEqual(convert_to_midi.pan_volume_multiplier(127, 0.7), 0.7)
+
+    def test_pan_changes_recalculate_expression_for_both_edges(self) -> None:
+        for pan_operand, expected_pan in ((0, 0), (32, 126)):
+            with self.subTest(pan=expected_pan):
+                track, _ = convert_to_midi.decode_track(
+                    bytes((0x18, pan_operand, 0x1C, 63, 0x17)),
+                    0,
+                    0,
+                    "test",
+                    pan_edge_volume=0.7,
+                )
+
+                pan_values = [
+                    message[2]
+                    for _, _, message in track.events
+                    if message[0] == 0xB0 and message[1] == 10
+                ]
+                expression_values = [
+                    message[2]
+                    for _, _, message in track.events
+                    if message[0] == 0xB0 and message[1] == 11
+                ]
+
+                self.assertEqual(pan_values, [expected_pan])
+                self.assertEqual(expression_values, [127, 89, 45])
+
+    def test_default_does_not_attenuate_hard_pan(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x18, 32, 0x17)),
+            0,
+            0,
+            "test",
+        )
+
+        expression_values = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+
+        self.assertEqual(expression_values, [127, 127])
+
+
 class MidiTrackCompressionTests(unittest.TestCase):
     def test_equal_pitch_bends_on_different_channels_are_preserved(self) -> None:
         track = convert_to_midi.make_midi_track(
