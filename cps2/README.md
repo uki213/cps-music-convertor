@@ -89,6 +89,7 @@ the Atom、Super Street Fighter II Turbo、Vampire Saviorを収録していま�
 
 MIDIの分解能は48 PPQN、ノートオンのベロシティは127です。テンポ、プログラム
 チェンジ、トラック音量、Expression、パンは、MIDIで表現できる範囲で出力します。
+GM Master Volumeは各MIDIファイルの先頭で127（最大）に設定します。
 `0x1A`はVGMTransでも音量イベントとして出力されていないため無視します。
 トラック音量（`0x07`）とトレモロ深度（`0x1C`）はCC11へ出力します。
 トラック音量とトレモロは

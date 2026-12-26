@@ -872,6 +872,7 @@ def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: s
     conductor_events.append(
         (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
     )
+    conductor_events.append((0, -2, b"\xF0\x06\x7F\x7F\x04\x01\x00\x7F\xF7"))
     seen_tempos: set[tuple[int, int]] = set()
     for tick, tempo in sorted(tempo_events):
         if (tick, tempo) in seen_tempos:
@@ -992,6 +993,7 @@ def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: s
     conductor_events.append(
         (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
     )
+    conductor_events.append((0, -2, b"\xF0\x06\x7F\x7F\x04\x01\x00\x7F\xF7"))
     
     # テンポイベントの圧縮
     seen_tempos: set[tuple[int, int]] = set()
