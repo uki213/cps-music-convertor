@@ -381,17 +381,18 @@ def write_qsound_wavs(
         key: resolve_sample_index(sample_index, len(samples))
         for key, sample_index in instrument_samples.items()
     }
-    referenced_samples = sorted(set(resolved_indices.values()))
-    if not referenced_samples:
+    if not instrument_samples:
         raise ValueError(f"no instrument sample references found for {metadata.archive!r}")
 
     base_address = samples[0].bank << 16
     output_dir.mkdir(parents=True, exist_ok=True)
     
     instruments_dir = output_dir / "instruments"
-    sample_wav_paths: dict[int, str] = {}
+    instruments_dir.mkdir(parents=True, exist_ok=True)
+    sample_wav_paths: dict[tuple[int, int], tuple[str, str]] = {}
     
-    for sample_index in referenced_samples:
+    for bank, program in sorted(instrument_samples):
+        sample_index = resolved_indices[(bank, program)]
         sample = samples[sample_index]
         start = (sample.bank << 16) | sample.start
         end = (
@@ -415,44 +416,39 @@ def write_qsound_wavs(
         target_frequency = round(
             original_frequency * 2 ** ((C4_MIDI_NOTE - sample.unity_key) / 12)
         )
-        bank_program_pairs = [
-            (bank, program)
-            for (bank, program), sample_idx in instrument_samples.items()
-            if sample_idx == sample_index
-        ]
-        if target_frequency == original_frequency:
-            if bank_program_pairs:
-                bank, program = bank_program_pairs[0]
-                path = output_dir / f"{bank}_{program}.wav"
-            else:
-                path = output_dir / f"{sample_index:03d}.wav"
-        else:
-            instruments_dir.mkdir(parents=True, exist_ok=True)
-            if bank_program_pairs:
-                bank, program = bank_program_pairs[0]
-                path = instruments_dir / f"{bank}_{program}.wav"
-            else:
-                path = instruments_dir / f"{sample_index:03d}.wav"
-        sample_wav_paths[sample_index] = path.relative_to(output_dir).as_posix()
+        filename = f"{bank}_{program}.wav"
+        original_path = output_dir / filename
+        adjusted_path = instruments_dir / filename
+        sample_wav_paths[(bank, program)] = (
+            original_path.relative_to(output_dir).as_posix(),
+            adjusted_path.relative_to(output_dir).as_posix(),
+        )
 
-        with wave.open(str(path), "wb") as wav_file:
-            wav_file.setnchannels(1)
-            wav_file.setsampwidth(2)
-            wav_file.setframerate(target_frequency)
-            chunk_size = 32768
-            for offset in range(0, len(pcm), chunk_size):
-                chunk = pcm[offset : offset + chunk_size]
-                frames = bytearray(len(chunk) * 2)
-                # QSound's signed 8-bit values occupy the high byte of a 16-bit sample.
-                frames[1::2] = chunk
-                wav_file.writeframesraw(frames)
+        for path, frequency in (
+            (original_path, original_frequency),
+            (adjusted_path, target_frequency),
+        ):
+            with wave.open(str(path), "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(frequency)
+                chunk_size = 32768
+                for offset in range(0, len(pcm), chunk_size):
+                    chunk = pcm[offset : offset + chunk_size]
+                    frames = bytearray(len(chunk) * 2)
+                    # QSound's signed 8-bit values occupy the high byte of a 16-bit sample.
+                    frames[1::2] = chunk
+                    wav_file.writeframesraw(frames)
 
     manifest_path = output_dir / "instruments.csv"
     with manifest_path.open("w", encoding="utf-8", newline="") as manifest_file:
         writer = csv.writer(manifest_file)
-        writer.writerow(("bank", "program", "source_sample_index", "sample", "unity_key", "wav"))
+        writer.writerow(
+            ("bank", "program", "source_sample_index", "sample", "unity_key", "wav_original_rate", "wav")
+        )
         for (bank, program), source_index in sorted(instrument_samples.items()):
             sample_index = resolved_indices[(bank, program)]
+            original_wav, adjusted_wav = sample_wav_paths[(bank, program)]
             writer.writerow(
                 (
                     bank,
@@ -460,10 +456,11 @@ def write_qsound_wavs(
                     source_index,
                     sample_index,
                     samples[sample_index].unity_key,
-                    sample_wav_paths[sample_index],
+                    original_wav,
+                    adjusted_wav,
                 )
             )
-    return len(referenced_samples)
+    return len(instrument_samples) * 2
 
 
 def read_u16(data: bytes, offset: int) -> int:

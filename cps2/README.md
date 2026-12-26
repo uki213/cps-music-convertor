@@ -66,11 +66,13 @@ QSoundサンプルのWAV出力に使用します。`<romlist>` には音源メ�
 
 ## QSoundサンプルWAV
 
-変換時に、楽器表から参照されるユニークなサンプルをWAVに出力します。
-ヘッダー周波数を変更しないサンプルは`cps2/wav/<archive>/<bank>_<program>.wav`、
-周波数を変更するサンプルは`cps2/wav/<archive>/instruments/<bank>_<program>.wav`
-に出力します。`instruments.csv` にはMIDIのバンク・プログラム番号、サンプル番号、
-`unity_key`、実際の出力先WAV名の対応を記録します。
+変換時に、楽器表の各bank/programエントリについてWAVを2ファイル出力します。
+複数の楽器が同じサンプルを参照する場合も、楽器ごとに別々のファイルを作成します。
+元のヘッダー周波数のWAVは`cps2/wav/<archive>/<bank>_<program>.wav`、
+`unity_key`に合わせて周波数を調整したWAVは
+`cps2/wav/<archive>/instruments/<bank>_<program>.wav`に出力します。
+両フォルダーには同じファイル名のWAVが同数作られます。`instruments.csv` にはMIDIの
+バンク・プログラム番号、サンプル番号、`unity_key`、両方の出力先を記録します。
 
 WAVはモノラル、16-bit PCM、24,038 Hzです。CPS-2のPCM ROM配置に合わせた
 16-bitワードスワップを行い、サンプル情報表の開始・終了位置から波形を抽出します。
