@@ -1,7 +1,144 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from cps2 import convert_to_midi
+
+
+class TitleMonomodeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.xml_path = Path(__file__).parent / "games" / "xmcota.xml"
+        self.metadata = convert_to_midi.read_game_metadata(self.xml_path)
+
+    def test_title_monomode_attribute_is_parsed(self) -> None:
+        self.assertEqual(self.metadata.monomode_titles, frozenset({0x06}))
+
+    def test_invalid_title_monomode_value_is_rejected(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            invalid_xml = Path(temp_dir) / "xmcota.xml"
+            invalid_xml.write_text(
+                self.xml_path.read_text(encoding="utf-8").replace(
+                    'monomode="true"', 'monomode="ture"'
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "monomode"):
+                convert_to_midi.read_game_metadata(invalid_xml)
+
+    def test_monomode_ties_switch_notes_without_pitch_bends(self) -> None:
+        sequence = bytes(
+            (0x04, 0x45, 0x0D, 64, 0xE1, 0xE2, 0x01, 0xE3, 0x17)
+        )
+        track, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "test",
+            monomode_ties=True,
+        )
+        note_ons = [
+            (tick, message)
+            for tick, _, message in track.events
+            if message[0] == 0x90
+        ]
+        note_offs = [
+            (tick, message)
+            for tick, _, message in track.events
+            if message[0] == 0x80
+        ]
+        pitch_bends = [
+            message for _, _, message in track.events if message[0] == 0xE0
+        ]
+
+        self.assertEqual(len(note_ons), 3)
+        self.assertEqual(len(note_offs), 3)
+        self.assertEqual(note_offs[0][0], note_ons[1][0])
+        self.assertEqual(note_offs[1][0], note_ons[2][0])
+        self.assertFalse(pitch_bends)
+
+
+class ForeverLoopTests(unittest.TestCase):
+    def test_forever_loop_is_detected_from_control_flow(self) -> None:
+        sequence = bytes((0x21, 0x16, 0xFF, 0xFC))
+
+        self.assertTrue(
+            convert_to_midi.track_uses_forever_loop(sequence, 0)
+        )
+
+    def test_forever_loop_stretches_to_stop_tick(self) -> None:
+        sequence = bytes((0x21, 0x16, 0xFF, 0xFC))
+
+        measured, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "measured",
+        )
+        stretched, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "stretched",
+            stop_tick=50,
+        )
+
+        measured_notes = [
+            tick
+            for tick, _, message in measured.events
+            if message[0] == 0x90
+        ]
+        stretched_notes = [
+            tick
+            for tick, _, message in stretched.events
+            if message[0] == 0x90
+        ]
+
+        self.assertGreater(len(stretched_notes), len(measured_notes))
+        self.assertEqual(stretched_notes[-1], 48)
+
+
+class TitleTimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.xml_path = Path(__file__).parent / "games" / "xmcota.xml"
+
+    def test_title_time_is_parsed_as_seconds(self) -> None:
+        metadata = convert_to_midi.read_game_metadata(self.xml_path)
+
+        self.assertEqual(metadata.title_times[0x07], 124.0)
+
+    def test_invalid_title_time_is_rejected(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            invalid_xml = Path(temp_dir) / "xmcota.xml"
+            invalid_xml.write_text(
+                self.xml_path.read_text(encoding="utf-8").replace(
+                    'time="2:04"', 'time="2:04:00"'
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "time.*M:SS"):
+                convert_to_midi.read_game_metadata(invalid_xml)
+
+    def test_seconds_to_tick_uses_tempo_events(self) -> None:
+        target_tick = convert_to_midi.seconds_to_tick(
+            2.0,
+            [(0, 500_000)],
+        )
+
+        self.assertEqual(target_tick, 192)
+
+    def test_midi_file_does_not_add_fade_events(self) -> None:
+        midi = convert_to_midi.midi_file(
+            [],
+            [],
+            "Time Test",
+            target_seconds=10.0,
+        )
+
+        self.assertNotIn(b"\xF0\x07\x7F\x7F\x04\x01\x00\x00\xF7", midi)
+        self.assertNotIn(bytes((0xB7, 7, 0)), midi)
+        self.assertNotIn(bytes((0xB7, 11, 0)), midi)
 
 
 class ProgramModulationTests(unittest.TestCase):

@@ -109,6 +109,8 @@ class GameMetadata:
     code_roms: tuple[tuple[int, str], ...]
     pcm_roms: tuple[tuple[int, str], ...]
     titles: dict[int, str]
+    title_times: dict[int, float]
+    monomode_titles: frozenset[int]
     program_transposes: dict[tuple[int, int], int]
     program_modulation_enabled: dict[tuple[int, int], bool]
     program_modulation_advance_ms: dict[tuple[int, int], int]
@@ -200,6 +202,8 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
     if titles_element is None:
         raise ValueError(f"missing <titlelist> in {xml_path}")
     titles: dict[int, str] = {}
+    title_times: dict[int, float] = {}
+    monomode_titles: set[int] = set()
     for title in titles_element.findall("title"):
         code_text = title.get("code", "")
         try:
@@ -209,6 +213,29 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         name = (title.text or "").strip()
         if not 0 <= code <= 0xFF or code in titles or not name:
             raise ValueError(f"duplicate or empty song title for code {code_text!r}")
+        time_text = title.get("time")
+        if time_text is not None:
+            parts = time_text.strip().split(":")
+            if len(parts) != 2 or not all(part.isdigit() for part in parts):
+                raise ValueError(
+                    f"invalid time {time_text!r} for song code {code_text!r}; "
+                    "use M:SS"
+                )
+            minutes, seconds = int(parts[0]), int(parts[1])
+            if seconds >= 60:
+                raise ValueError(
+                    f"invalid time {time_text!r} for song code {code_text!r}; "
+                    "seconds must be between 00 and 59"
+                )
+            title_times[code] = minutes * 60 + seconds
+        monomode_value = title.get("monomode", "false").strip().lower()
+        if monomode_value not in ("true", "false"):
+            raise ValueError(
+                f"invalid monomode value {monomode_value!r} for song code {code_text!r} "
+                f"in {xml_path}"
+            )
+        if monomode_value == "true":
+            monomode_titles.add(code)
         titles[code] = name
     if not titles:
         raise ValueError(f"no <title> entries in {xml_path}")
@@ -354,6 +381,8 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         code_roms=tuple(code_roms),
         pcm_roms=tuple(pcm_roms),
         titles=titles,
+        title_times=title_times,
+        monomode_titles=frozenset(monomode_titles),
         program_transposes=program_transposes,
         program_modulation_enabled=program_modulation_enabled,
         program_modulation_advance_ms=program_modulation_advance_ms,
@@ -665,6 +694,8 @@ def decode_track(
     global_modulation_advance_ms: int | None = None,
     program_pitch_bend_advance_ms: dict[tuple[int, int], int] | None = None,
     global_pitch_bend_advance_ms: int | None = None,
+    monomode_ties: bool = False,
+    stop_tick: int | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
@@ -836,9 +867,19 @@ def decode_track(
             track.note_count += 1
 
     def tie_pitch(at: int, key: int) -> None:
-        nonlocal portamento_offset, portamento_target
+        nonlocal midi_note_key, portamento_offset, portamento_target
         if midi_note_key is None:
             note_on(at, key)
+            return
+        if monomode_ties:
+            if key == midi_note_key or not 0 <= key <= 127:
+                return
+            track.add(at, 0, bytes((0x80 | channel, midi_note_key, 0)))
+            track.add(at, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+            midi_note_key = key
+            portamento_offset = 0.0
+            portamento_target = 0.0
+            track.note_count += 1
             return
         portamento_target = float(key - midi_note_key)
         if portamento_rate == 0:
@@ -890,6 +931,8 @@ def decode_track(
         frame_accumulator = elapsed_frames - frame_count
 
     for _ in range(MAX_STEPS):
+        if stop_tick is not None and tick >= stop_tick:
+            break
         if pos >= len(data):
             raise ValueError(f"track at 0x{start:x} ran past end of ROM")
         command_offset = pos
@@ -1026,9 +1069,12 @@ def decode_track(
             else:
                 pos += 3
         elif status == 0x16:
-            if command_offset in forever_offsets:
+            if pos + 2 > len(data):
                 break
-            forever_offsets.add(command_offset)
+            if stop_tick is None:
+                if command_offset in forever_offsets:
+                    break
+                forever_offsets.add(command_offset)
             jump = pos + 2 + struct.unpack_from(">h", data, pos)[0]
             pos = jump
         elif status == 0x17:
@@ -1181,22 +1227,64 @@ def make_midi_track(events: list[tuple[int, int, bytes]], track_name: str) -> by
     return b"MTrk" + struct.pack(">I", len(payload)) + payload
 
 
-def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: str) -> bytes:
+def seconds_to_tick(
+    target_seconds: float,
+    tempo_events: list[tuple[int, int]],
+) -> int:
+    tempo = 500_000
+    elapsed_seconds = 0.0
+    current_tick = 0
+    for event_tick, event_tempo in sorted(tempo_events):
+        if event_tick <= current_tick:
+            tempo = event_tempo
+            continue
+        segment_seconds = (event_tick - current_tick) * tempo / (PPQN * 1_000_000)
+        if elapsed_seconds + segment_seconds >= target_seconds:
+            remaining = target_seconds - elapsed_seconds
+            return current_tick + round(
+                remaining * PPQN * 1_000_000 / tempo
+            )
+        elapsed_seconds += segment_seconds
+        current_tick = event_tick
+        tempo = event_tempo
+    remaining_ticks = round(
+        (target_seconds - elapsed_seconds) * PPQN * 1_000_000 / tempo
+    )
+    return current_tick + max(0, remaining_ticks)
+
+
+def midi_file(
+    tracks: list[Track],
+    tempo_events: list[tuple[int, int]],
+    title: str,
+    target_seconds: float | None = None,
+) -> bytes:
     conductor_events: list[tuple[int, int, bytes]] = []
     conductor_events.append(
         (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
     )
     conductor_events.append((0, -2, b"\xF0\x07\x7F\x7F\x04\x01\x00\x7F\xF7"))
+    target_tick: int | None = None
+    if target_seconds is not None:
+        target_tick = seconds_to_tick(target_seconds, tempo_events)
     seen_tempos: set[tuple[int, int]] = set()
     for tick, tempo in sorted(tempo_events):
+        if target_tick is not None and tick > target_tick:
+            continue
         if (tick, tempo) in seen_tempos:
             continue
         seen_tempos.add((tick, tempo))
         payload = b"\xFF\x51\x03" + tempo.to_bytes(3, "big")
         conductor_events.append((tick, -1, payload))
+    for channel in range(16):
+        conductor_events.append((0, -1, bytes((0xB0 | channel, 0x7E, 0x00))))
     events = list(conductor_events)
     for track in tracks:
-        events.extend(track.events)
+        events.extend(
+            event
+            for event in track.events
+            if target_tick is None or event[0] <= target_tick
+        )
     chunk = make_midi_track(events, title)
     header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, PPQN)
     return header + chunk
@@ -1205,6 +1293,60 @@ def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: s
 def safe_filename(title: str) -> str:
     value = re.sub(r"[^A-Za-z0-9]+", "_", title).strip("_")
     return value or "track"
+
+
+def track_length(track: Track) -> int:
+    return max((tick for tick, _priority, _payload in track.events), default=0)
+
+
+def track_uses_forever_loop(data: bytes, start: int) -> bool:
+    """Return whether control flow reaches CPS-2 opcode 0x16 (Loop Always)."""
+    pos = start
+    seen: set[int] = set()
+    for _ in range(MAX_STEPS):
+        if pos >= len(data) or pos in seen:
+            return False
+        seen.add(pos)
+        status = data[pos]
+        pos += 1
+        if status >= 0x20:
+            continue
+        if status in (0x04, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+                      0x0C, 0x0D, 0x18, 0x19, 0x1A, 0x1B, 0x1C,
+                      0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23):
+            pos += 1
+            continue
+        if status == 0x05:
+            pos += 2
+            continue
+        if 0x0E <= status <= 0x11:
+            if pos >= len(data):
+                return False
+            pos += 1
+            if pos >= len(data):
+                return False
+            if data[pos] & 0x80:
+                if pos + 2 > len(data):
+                    return False
+                pos = pos + 2 + struct.unpack_from(">h", data, pos)[0]
+            else:
+                jump_byte = data[pos]
+                pos += 1
+                pos -= jump_byte
+            continue
+        if 0x12 <= status <= 0x15:
+            if pos + 3 > len(data):
+                return False
+            pos += 1
+            jump = read_u16(data, pos)
+            pos += 2
+            pos += jump if jump < 0x8000 else jump - 0x10000
+            continue
+        if status == 0x16:
+            return True
+        if status == 0x17:
+            return False
+    return False
 
 
 def convert_game(
@@ -1284,6 +1426,7 @@ def convert_game(
 
         def decode_song_tracks(
             global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
+            stop_tick: int | None = None,
         ) -> tuple[list[Track], list[tuple[int, int]]]:
             song_tracks: list[Track] = []
             song_tempo_events: list[tuple[int, int]] = []
@@ -1307,12 +1450,24 @@ def convert_game(
                     metadata.global_modulation_advance_ms,
                     metadata.program_pitch_bend_advance_ms,
                     metadata.global_pitch_bend_advance_ms,
+                    monomode_ties=code in metadata.monomode_titles,
+                    stop_tick=(
+                        stop_tick
+                        if track_uses_forever_loop(data, track_start)
+                        else None
+                    ),
                 )
                 song_tracks.append(track)
                 song_tempo_events.extend(tempos)
             return song_tracks, song_tempo_events
 
         tracks, tempo_events = decode_song_tracks()
+        stop_tick = max((track_length(track) for track in tracks), default=0)
+        target_seconds = metadata.title_times.get(code)
+        if target_seconds is not None:
+            stop_tick = seconds_to_tick(target_seconds, tempo_events)
+        if stop_tick:
+            tracks, tempo_events = decode_song_tracks(stop_tick=stop_tick)
         global_transpose_timeline = tuple(
             sorted(
                 (
@@ -1324,61 +1479,20 @@ def convert_game(
             )
         )
         if global_transpose_timeline:
-            tracks, tempo_events = decode_song_tracks(global_transpose_timeline)
+            tracks, tempo_events = decode_song_tracks(
+                global_transpose_timeline,
+                stop_tick,
+            )
 
         filename = f"{code:02x}_{safe_filename(title)}.mid"
-        (output_dir / filename).write_bytes(midi_file(tracks, tempo_events, title))
+        (output_dir / filename).write_bytes(
+            midi_file(tracks, tempo_events, title, target_seconds)
+        )
         generated += 1
         total_notes += sum(track.note_count for track in tracks)
         print(f"{filename}: {len(tracks)} tracks, {sum(t.note_count for t in tracks)} notes")
 
     print(f"Generated {generated} MIDI files ({total_notes} note-ons) in {output_dir}")
-
-
-def midi_file(tracks: list[Track], tempo_events: list[tuple[int, int]], title: str) -> bytes:
-    conductor_events: list[tuple[int, int, bytes]] = []
-    conductor_events.append(
-        (0, -1, b"\xFF\x01" + variable_length(len(title.encode("ascii", "replace"))) + title.encode("ascii", "replace"))
-    )
-    conductor_events.append((0, -2, b"\xF0\x07\x7F\x7F\x04\x01\x00\x7F\xF7"))
-    
-    # テンポイベントの圧縮
-    seen_tempos: set[tuple[int, int]] = set()
-    compressed_tempo_events = []
-    
-    for tick, tempo in sorted(tempo_events):
-        if (tick, tempo) in seen_tempos:
-            continue
-        seen_tempos.add((tick, tempo))
-        compressed_tempo_events.append((tick, tempo))
-    
-    # テンポ変更の間引き
-    final_tempo_events = []
-    last_tick = -1000  # 適当な初期値
-    for tick, tempo in compressed_tempo_events:
-        # 10 tick以上離れている場合のみ追加
-        if tick - last_tick >= 10:
-            final_tempo_events.append((tick, tempo))
-            last_tick = tick
-        else:
-            # 過去のテンポ変更を置き換え（より正確なテンポの維持）
-            if final_tempo_events:
-                final_tempo_events[-1] = (tick, tempo)
-    
-    for tick, tempo in final_tempo_events:
-        payload = b"\xFF\x51\x03" + tempo.to_bytes(3, "big")
-        conductor_events.append((tick, -1, payload))
-    
-    # 各チャンネルにMONOモードを設定
-    for channel in range(16):
-        conductor_events.append((0, -1, bytes((0xB0 | channel, 0x7E, 0x00))))  # Mono Mode On
-    
-    events = list(conductor_events)
-    for track in tracks:
-        events.extend(track.events)
-    chunk = make_midi_track(events, title)
-    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, PPQN)
-    return header + chunk
 
 
 if __name__ == "__main__":
