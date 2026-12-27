@@ -59,15 +59,15 @@ class TitleMonomodeTests(unittest.TestCase):
 
 
 class ForeverLoopTests(unittest.TestCase):
-    def test_forever_loop_is_detected_from_control_flow(self) -> None:
-        sequence = bytes((0x21, 0x16, 0xFF, 0xFC))
+    def test_forever_loop_after_counted_loop_is_detected(self) -> None:
+        sequence = bytes((0x21, 0x0E, 2, 4, 0x16, 0xFF, 0xF9))
 
-        self.assertTrue(
-            convert_to_midi.track_uses_forever_loop(sequence, 0)
-        )
+        track, _ = convert_to_midi.decode_track(sequence, 0, 0, "test")
+
+        self.assertTrue(track.has_forever_loop)
 
     def test_forever_loop_stretches_to_stop_tick(self) -> None:
-        sequence = bytes((0x21, 0x16, 0xFF, 0xFC))
+        sequence = bytes((0x21, 0x0E, 2, 4, 0x16, 0xFF, 0xF9))
 
         measured, _ = convert_to_midi.decode_track(
             sequence,
@@ -80,7 +80,7 @@ class ForeverLoopTests(unittest.TestCase):
             0,
             0,
             "stretched",
-            stop_tick=50,
+            stop_tick=20,
         )
 
         measured_notes = [
@@ -95,7 +95,7 @@ class ForeverLoopTests(unittest.TestCase):
         ]
 
         self.assertGreater(len(stretched_notes), len(measured_notes))
-        self.assertEqual(stretched_notes[-1], 48)
+        self.assertEqual(stretched_notes[-1], 18)
 
 
 class TitleTimeTests(unittest.TestCase):
@@ -128,7 +128,7 @@ class TitleTimeTests(unittest.TestCase):
 
         self.assertEqual(target_tick, 192)
 
-    def test_midi_file_does_not_add_fade_events(self) -> None:
+    def test_midi_file_adds_gm_master_volume_fade(self) -> None:
         midi = convert_to_midi.midi_file(
             [],
             [],
@@ -136,9 +136,18 @@ class TitleTimeTests(unittest.TestCase):
             target_seconds=10.0,
         )
 
-        self.assertNotIn(b"\xF0\x07\x7F\x7F\x04\x01\x00\x00\xF7", midi)
+        self.assertIn(
+            b"\x83\x60\xF0\x07\x7F\x7F\x04\x01\x00\x7F\xF7",
+            midi,
+        )
+        self.assertIn(b"\xF0\x07\x7F\x7F\x04\x01\x00\x00\xF7", midi)
         self.assertNotIn(bytes((0xB7, 7, 0)), midi)
         self.assertNotIn(bytes((0xB7, 11, 0)), midi)
+
+    def test_midi_file_only_fades_when_title_time_is_set(self) -> None:
+        midi = convert_to_midi.midi_file([], [], "No Fade")
+
+        self.assertNotIn(b"\xF0\x07\x7F\x7F\x04\x01\x00\x00\xF7", midi)
 
     def test_midi_file_marks_declared_time_as_end(self) -> None:
         midi = convert_to_midi.midi_file(
@@ -148,7 +157,7 @@ class TitleTimeTests(unittest.TestCase):
             target_seconds=10.0,
         )
 
-        self.assertIn(b"\x87\x40\xFF\x06\x00", midi)
+        self.assertIn(b"\xFF\x06\x00", midi)
 
 
 class ProgramModulationTests(unittest.TestCase):

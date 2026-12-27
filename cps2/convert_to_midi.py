@@ -97,6 +97,7 @@ class Track:
     events: list[tuple[int, int, bytes]] = field(default_factory=list)
     note_count: int = 0
     global_transpose_events: list[tuple[int, int]] = field(default_factory=list)
+    has_forever_loop: bool = False
 
     def add(self, tick: int, priority: int, payload: bytes) -> None:
         self.events.append((tick, priority, payload))
@@ -1071,6 +1072,7 @@ def decode_track(
         elif status == 0x16:
             if pos + 2 > len(data):
                 break
+            track.has_forever_loop = True
             if stop_tick is None:
                 if command_offset in forever_offsets:
                     break
@@ -1267,6 +1269,22 @@ def midi_file(
     target_tick: int | None = None
     if target_seconds is not None:
         target_tick = seconds_to_tick(target_seconds, tempo_events)
+        fade_start_seconds = max(0.0, target_seconds - 5.0)
+        fade_duration = target_seconds - fade_start_seconds
+        last_volume: int | None = None
+        for step in range(25):
+            ratio = step / 24
+            volume = int(round(127 * ((1.0 - ratio) ** 2)))
+            if volume == last_volume:
+                continue
+            last_volume = volume
+            event_seconds = fade_start_seconds + fade_duration * ratio
+            fade_tick = seconds_to_tick(event_seconds, tempo_events)
+            sysex = (
+                b"\xF0\x07\x7F\x7F\x04\x01\x00"
+                + bytes((volume, 0xF7))
+            )
+            conductor_events.append((fade_tick, -2, sysex))
     seen_tempos: set[tuple[int, int]] = set()
     for tick, tempo in sorted(tempo_events):
         if target_tick is not None and tick > target_tick:
@@ -1299,56 +1317,6 @@ def safe_filename(title: str) -> str:
 
 def track_length(track: Track) -> int:
     return max((tick for tick, _priority, _payload in track.events), default=0)
-
-
-def track_uses_forever_loop(data: bytes, start: int) -> bool:
-    """Return whether control flow reaches CPS-2 opcode 0x16 (Loop Always)."""
-    pos = start
-    seen: set[int] = set()
-    for _ in range(MAX_STEPS):
-        if pos >= len(data) or pos in seen:
-            return False
-        seen.add(pos)
-        status = data[pos]
-        pos += 1
-        if status >= 0x20:
-            continue
-        if status in (0x04, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
-                      0x0C, 0x0D, 0x18, 0x19, 0x1A, 0x1B, 0x1C,
-                      0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23):
-            pos += 1
-            continue
-        if status == 0x05:
-            pos += 2
-            continue
-        if 0x0E <= status <= 0x11:
-            if pos >= len(data):
-                return False
-            pos += 1
-            if pos >= len(data):
-                return False
-            if data[pos] & 0x80:
-                if pos + 2 > len(data):
-                    return False
-                pos = pos + 2 + struct.unpack_from(">h", data, pos)[0]
-            else:
-                jump_byte = data[pos]
-                pos += 1
-                pos -= jump_byte
-            continue
-        if 0x12 <= status <= 0x15:
-            if pos + 3 > len(data):
-                return False
-            pos += 1
-            jump = read_u16(data, pos)
-            pos += 2
-            pos += jump if jump < 0x8000 else jump - 0x10000
-            continue
-        if status == 0x16:
-            return True
-        if status == 0x17:
-            return False
-    return False
 
 
 def convert_game(
@@ -1426,6 +1394,8 @@ def convert_game(
                 continue
             track_specs.append((slot, song_offset + relative_offset))
 
+        forever_loop_slots: set[int] = set()
+
         def decode_song_tracks(
             global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
             stop_tick: int | None = None,
@@ -1455,7 +1425,7 @@ def convert_game(
                     monomode_ties=code in metadata.monomode_titles,
                     stop_tick=(
                         stop_tick
-                        if track_uses_forever_loop(data, track_start)
+                        if slot in forever_loop_slots
                         else None
                     ),
                 )
@@ -1464,6 +1434,9 @@ def convert_game(
             return song_tracks, song_tempo_events
 
         tracks, tempo_events = decode_song_tracks()
+        forever_loop_slots = {
+            track.channel for track in tracks if track.has_forever_loop
+        }
         stop_tick = max((track_length(track) for track in tracks), default=0)
         target_seconds = metadata.title_times.get(code)
         if target_seconds is not None:
