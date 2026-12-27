@@ -146,8 +146,9 @@ the Atom、Super Street Fighter II Turbo、Vampire Saviorを収録していま�
 <title code="0x07" time="2:04">Savage Land (Wolverine)</title>
 ```
 
-`time="M:SS"`を指定すると、指定時間をMIDIの再生上限にします。
+`time="M:SS"`を指定すると、MIDIの再生時間を指定時間にします。
 無限ループの曲では指定時間までループを展開し、それ以降のイベントは出力しません。
+通常トラックの演奏が指定時間より早く終わる場合、残りは無音になります。
 テンポ変更がある曲ではテンポイベントを考慮して指定秒数とMIDI tickを変換します。
 フェードアウトは行いません。
 

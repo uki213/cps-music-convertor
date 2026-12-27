@@ -140,6 +140,16 @@ class TitleTimeTests(unittest.TestCase):
         self.assertNotIn(bytes((0xB7, 7, 0)), midi)
         self.assertNotIn(bytes((0xB7, 11, 0)), midi)
 
+    def test_midi_file_marks_declared_time_as_end(self) -> None:
+        midi = convert_to_midi.midi_file(
+            [],
+            [],
+            "Time Test",
+            target_seconds=10.0,
+        )
+
+        self.assertIn(b"\x87\x40\xFF\x06\x00", midi)
+
 
 class ProgramModulationTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -1278,6 +1278,8 @@ def midi_file(
         conductor_events.append((tick, -1, payload))
     for channel in range(16):
         conductor_events.append((0, -1, bytes((0xB0 | channel, 0x7E, 0x00))))
+    if target_tick is not None:
+        conductor_events.append((target_tick, 10, b"\xFF\x06\x00"))
     events = list(conductor_events)
     for track in tracks:
         events.extend(
