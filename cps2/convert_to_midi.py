@@ -1164,6 +1164,13 @@ def make_midi_track(events: list[tuple[int, int, bytes]], track_name: str) -> by
     name = track_name.encode("ascii", "replace")
     ordered = [(0, -2, b"\xFF\x03" + variable_length(len(name)) + name), *events]
     ordered.sort(key=lambda event: (event[0], event[1]))
+
+    # 同一tick・チャンネル・コントローラーのCC7/CC11は、並び順の最後だけを残す。
+    last_same_tick_controller: dict[tuple[int, int, int], int] = {}
+    for index, (tick, _priority, message) in enumerate(ordered):
+        if (message[0] & 0xF0) == 0xB0 and message[1] in (7, 11):
+            channel = message[0] & 0x0F
+            last_same_tick_controller[(tick, channel, message[1])] = index
     
     # イベントの重複排除と圧縮
     compressed_events = []
@@ -1173,7 +1180,12 @@ def make_midi_track(events: list[tuple[int, int, bytes]], track_name: str) -> by
     last_expression_values: dict[int, int] = {}
     last_modulation_values: dict[int, int] = {}
     
-    for tick, _priority, message in ordered:
+    for index, (tick, _priority, message) in enumerate(ordered):
+        if (message[0] & 0xF0) == 0xB0 and message[1] in (7, 11):
+            channel = message[0] & 0x0F
+            if last_same_tick_controller[(tick, channel, message[1])] != index:
+                continue
+
         # ピッチベンドイベントが連続して同じ値の場合、マージする
         if (message[0] & 0xF0) == 0xE0 and last_message is not None and (last_message[0] & 0xF0) == 0xE0:
             # 同じピッチベンド値ならイベントをマージ

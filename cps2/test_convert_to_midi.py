@@ -435,6 +435,38 @@ class PanVolumeCompensationTests(unittest.TestCase):
 
 
 class MidiTrackCompressionTests(unittest.TestCase):
+    def test_last_expression_wins_at_same_tick(self) -> None:
+        track = convert_to_midi.make_midi_track(
+            [
+                (10, 1, bytes((0xB0, 11, 80))),
+                (10, 1, bytes((0xB0, 11, 60))),
+                (10, 1, bytes((0xB0, 11, 40))),
+            ],
+            "test",
+        )
+
+        payload = track[8:]
+        self.assertNotIn(bytes((0xB0, 11, 80)), payload)
+        self.assertNotIn(bytes((0xB0, 11, 60)), payload)
+        self.assertIn(bytes((0xB0, 11, 40)), payload)
+
+    def test_last_volume_wins_at_same_tick_per_channel(self) -> None:
+        track = convert_to_midi.make_midi_track(
+            [
+                (10, 1, bytes((0xB0, 7, 80))),
+                (10, 1, bytes((0xB0, 7, 60))),
+                (10, 1, bytes((0xB1, 7, 90))),
+                (10, 1, bytes((0xB1, 7, 70))),
+            ],
+            "test",
+        )
+
+        payload = track[8:]
+        self.assertNotIn(bytes((0xB0, 7, 80)), payload)
+        self.assertIn(bytes((0xB0, 7, 60)), payload)
+        self.assertNotIn(bytes((0xB1, 7, 90)), payload)
+        self.assertIn(bytes((0xB1, 7, 70)), payload)
+
     def test_equal_pitch_bends_on_different_channels_are_preserved(self) -> None:
         track = convert_to_midi.make_midi_track(
             [
