@@ -112,6 +112,10 @@ class GameMetadata:
     program_transposes: dict[tuple[int, int], int]
     program_modulation_enabled: dict[tuple[int, int], bool]
     program_modulation_advance_ms: dict[tuple[int, int], int]
+    global_modulation_enabled: bool | None
+    global_modulation_advance_ms: int | None
+    program_pitch_bend_advance_ms: dict[tuple[int, int], int]
+    global_pitch_bend_advance_ms: int | None
     instrument_table_offset: int | None
     instrument_banks: int | None
     instrument_table_format: str
@@ -230,36 +234,52 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
 
     program_modulation_enabled: dict[tuple[int, int], bool] = {}
     program_modulation_advance_ms: dict[tuple[int, int], int] = {}
+    program_pitch_bend_advance_ms: dict[tuple[int, int], int] = {}
+    global_modulation_enabled: bool | None = None
+    global_modulation_advance_ms: int | None = None
+    global_pitch_bend_advance_ms: int | None = None
     if midi_element is not None:
+        def parse_modulation_advance(element: ET.Element) -> int | None:
+            advance_time = element.get("advance-time")
+            if advance_time is None:
+                return None
+            try:
+                advance_ms = int(advance_time.strip(), 10)
+            except ValueError as error:
+                raise ValueError(
+                    f"invalid MIDI modulation advance-time {advance_time!r} in {xml_path}"
+                ) from error
+            if advance_ms <= 0:
+                raise ValueError(
+                    f"MIDI modulation advance-time must be positive in {xml_path}"
+                )
+            return advance_ms
+
+        def parse_modulation_value(value: str) -> bool:
+            normalized_value = value.strip().lower()
+            if normalized_value not in ("true", "false"):
+                raise ValueError(
+                    f"invalid MIDI modulation value {value!r} in {xml_path}"
+                )
+            return normalized_value == "true"
+
         def add_modulation_rule(element: ET.Element, value: str) -> None:
             try:
                 bank = int(element.get("bank", ""), 0)
                 program = int(element.get("prg", ""), 0)
             except ValueError as error:
                 raise ValueError(f"invalid MIDI modulation entry in {xml_path}") from error
-            normalized_value = value.strip().lower()
-            if normalized_value not in ("true", "false"):
-                raise ValueError(f"invalid MIDI modulation value {value!r} in {xml_path}")
             if not 0 <= bank <= 3 or not 0 <= program <= 127:
                 raise ValueError(f"MIDI modulation bank or prg is out of range in {xml_path}")
             key = (bank, program)
-            if key in program_modulation_enabled:
+            if value.strip() and key in program_modulation_enabled:
                 raise ValueError(
                     f"duplicate MIDI modulation for bank {bank}, prg {program} in {xml_path}"
                 )
-            program_modulation_enabled[key] = normalized_value == "true"
-            advance_time = element.get("advance-time")
-            if advance_time is not None:
-                try:
-                    advance_ms = int(advance_time.strip(), 10)
-                except ValueError as error:
-                    raise ValueError(
-                        f"invalid MIDI modulation advance-time {advance_time!r} in {xml_path}"
-                    ) from error
-                if advance_ms <= 0:
-                    raise ValueError(
-                        f"MIDI modulation advance-time must be positive in {xml_path}"
-                    )
+            if value.strip():
+                program_modulation_enabled[key] = parse_modulation_value(value)
+            advance_ms = parse_modulation_advance(element)
+            if advance_ms is not None:
                 program_modulation_advance_ms[key] = advance_ms
 
         for transpose_element in midi_element.findall("transpose"):
@@ -267,7 +287,66 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
             if modulation_value is not None:
                 add_modulation_rule(transpose_element, modulation_value)
         for modulation_element in midi_element.findall("modulation"):
+            bank_text = modulation_element.get("bank")
+            program_text = modulation_element.get("prg")
+            if bank_text is None and program_text is None:
+                value = modulation_element.get("value")
+                if value is not None:
+                    if global_modulation_enabled is not None:
+                        raise ValueError(
+                            f"duplicate global MIDI modulation value in {xml_path}"
+                        )
+                    global_modulation_enabled = parse_modulation_value(value)
+                advance_ms = parse_modulation_advance(modulation_element)
+                if advance_ms is not None:
+                    if global_modulation_advance_ms is not None:
+                        raise ValueError(
+                            f"duplicate global MIDI modulation advance-time in {xml_path}"
+                        )
+                    global_modulation_advance_ms = advance_ms
+                if value is None and advance_ms is None:
+                    raise ValueError(f"empty global MIDI modulation entry in {xml_path}")
+                continue
+            if bank_text is None or program_text is None:
+                raise ValueError(f"incomplete MIDI modulation entry in {xml_path}")
             add_modulation_rule(modulation_element, modulation_element.get("value", ""))
+
+        def add_pitch_bend_rule(element: ET.Element) -> None:
+            advance_ms = parse_modulation_advance(element)
+            if advance_ms is None:
+                raise ValueError(
+                    f"MIDI pitch-bend advance-time is required in {xml_path}"
+                )
+            bank_text = element.get("bank")
+            program_text = element.get("prg")
+            if bank_text is None and program_text is None:
+                nonlocal global_pitch_bend_advance_ms
+                if global_pitch_bend_advance_ms is not None:
+                    raise ValueError(
+                        f"duplicate global MIDI pitch-bend advance-time in {xml_path}"
+                    )
+                global_pitch_bend_advance_ms = advance_ms
+                return
+            if bank_text is None or program_text is None:
+                raise ValueError(f"incomplete MIDI pitch-bend entry in {xml_path}")
+            try:
+                bank = int(bank_text, 0)
+                program = int(program_text, 0)
+            except ValueError as error:
+                raise ValueError(f"invalid MIDI pitch-bend entry in {xml_path}") from error
+            if not 0 <= bank <= 3 or not 0 <= program <= 127:
+                raise ValueError(
+                    f"MIDI pitch-bend bank or prg is out of range in {xml_path}"
+                )
+            key = (bank, program)
+            if key in program_pitch_bend_advance_ms:
+                raise ValueError(
+                    f"duplicate MIDI pitch-bend for bank {bank}, prg {program} in {xml_path}"
+                )
+            program_pitch_bend_advance_ms[key] = advance_ms
+
+        for pitch_bend_element in midi_element.findall("pitch-bend"):
+            add_pitch_bend_rule(pitch_bend_element)
 
     return GameMetadata(
         archive=archive,
@@ -278,6 +357,10 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         program_transposes=program_transposes,
         program_modulation_enabled=program_modulation_enabled,
         program_modulation_advance_ms=program_modulation_advance_ms,
+        global_modulation_enabled=global_modulation_enabled,
+        global_modulation_advance_ms=global_modulation_advance_ms,
+        program_pitch_bend_advance_ms=program_pitch_bend_advance_ms,
+        global_pitch_bend_advance_ms=global_pitch_bend_advance_ms,
         instrument_table_offset=table_values["instrument_table_offset"],
         instrument_banks=instrument_banks,
         instrument_table_format=instrument_table_format,
@@ -578,6 +661,10 @@ def decode_track(
     program_modulation_advance_ms: dict[tuple[int, int], int] | None = None,
     pan_edge_volume: float = 1.0,
     global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
+    global_modulation_enabled: bool | None = None,
+    global_modulation_advance_ms: int | None = None,
+    program_pitch_bend_advance_ms: dict[tuple[int, int], int] | None = None,
+    global_pitch_bend_advance_ms: int | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
@@ -596,6 +683,8 @@ def decode_track(
     pitch_vibrato_enabled = False
     pitch_vibrato_interval_frames: int | None = None
     vibrato_frames_since_emit = 0
+    pitch_bend_interval_frames: int | None = None
+    pitch_bend_frames_since_emit = 0
     pitch_bend = 0
     portamento_rate = 0
     portamento_offset = 0.0
@@ -660,6 +749,7 @@ def decode_track(
 
     def emit_pitch(at: int, frame_update: bool = False) -> None:
         nonlocal midi_wheel, midi_base_wheel, vibrato_frames_since_emit
+        nonlocal pitch_bend_frames_since_emit
         vibrato_offset = 0.0
         vibrato_active = pitch_vibrato_enabled and vibrato_depth and lfo_rate
         if vibrato_active:
@@ -680,8 +770,15 @@ def decode_track(
             if not interval_reached and not base_changed:
                 return
             vibrato_frames_since_emit = 0
+        elif frame_update and pitch_bend_interval_frames is not None:
+            pitch_bend_frames_since_emit += 1
+            interval_reached = pitch_bend_frames_since_emit >= pitch_bend_interval_frames
+            if not interval_reached:
+                return
+            pitch_bend_frames_since_emit = 0
         else:
             vibrato_frames_since_emit = 0
+            pitch_bend_frames_since_emit = 0
         midi_base_wheel = base_wheel
         if wheel != midi_wheel:
             track.add(at, 1, bytes((0xE0 | channel, wheel & 0x7F, (wheel >> 7) & 0x7F)))
@@ -689,15 +786,34 @@ def decode_track(
 
     def select_program_modulation(bank: int, program: int, at: int) -> None:
         nonlocal pitch_vibrato_enabled, pitch_vibrato_interval_frames
-        nonlocal vibrato_frames_since_emit
-        use_pitch_vibrato = not (program_modulation_enabled or {}).get((bank, program), True)
-        advance_ms = (program_modulation_advance_ms or {}).get((bank, program))
+        nonlocal vibrato_frames_since_emit, pitch_bend_interval_frames
+        nonlocal pitch_bend_frames_since_emit
+        use_pitch_vibrato = not (program_modulation_enabled or {}).get(
+            (bank, program),
+            not global_modulation_enabled if global_modulation_enabled is not None else True,
+        )
+        advance_ms = (program_modulation_advance_ms or {}).get(
+            (bank, program),
+            global_modulation_advance_ms,
+        )
+        pitch_bend_advance_ms = (program_pitch_bend_advance_ms or {}).get(
+            (bank, program),
+            global_pitch_bend_advance_ms,
+        )
         pitch_vibrato_interval_frames = (
             max(1, math.ceil(advance_ms * MUSIC_FRAME_RATE_HZ / 1000))
             if use_pitch_vibrato and advance_ms is not None
             else None
         )
+        pitch_bend_interval_frames = (
+            max(1, math.ceil(
+                pitch_bend_advance_ms * MUSIC_FRAME_RATE_HZ / 1000
+            ))
+            if pitch_bend_advance_ms is not None
+            else None
+        )
         vibrato_frames_since_emit = 0
+        pitch_bend_frames_since_emit = 0
         if use_pitch_vibrato == pitch_vibrato_enabled:
             return
         pitch_vibrato_enabled = use_pitch_vibrato
@@ -1187,6 +1303,10 @@ def convert_game(
                     metadata.program_modulation_advance_ms,
                     pan_edge_volume,
                     global_transpose_timeline,
+                    metadata.global_modulation_enabled,
+                    metadata.global_modulation_advance_ms,
+                    metadata.program_pitch_bend_advance_ms,
+                    metadata.global_pitch_bend_advance_ms,
                 )
                 song_tracks.append(track)
                 song_tempo_events.extend(tempos)

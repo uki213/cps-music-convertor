@@ -96,6 +96,16 @@ ROMコマンドの`0x0A`（グローバル移調）は、その時刻以降の�
 ピッチベンドはチャンネル単位で作用するため、そのチャンネルの音に適用されます。
 既存の`<transpose>`に`modulation="false"`を併記する形式も同じ設定として扱います。
 
+グローバルな既定値は、`bank`と`prg`を省略した`<modulation>`で指定できます。
+未設定のすべての音色へ適用され、個別設定が優先されます。
+
+```xml
+<midi>
+    <modulation advance-time="32" />
+    <modulation prg="24" bank="0" value="false" advance-time="32" />
+</midi>
+```
+
 ## XMLとROMの配置
 
 XMLの `<romlist>` には `archive` 属性を指定し、ROMごとに `type`、`offset`、

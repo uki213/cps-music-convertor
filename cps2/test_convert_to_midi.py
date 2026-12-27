@@ -17,6 +17,8 @@ class ProgramModulationTests(unittest.TestCase):
             {(0, 24): False, (0, 25): False},
         )
         self.assertEqual(self.metadata.program_modulation_advance_ms, {(0, 24): 32})
+        self.assertEqual(self.metadata.global_modulation_advance_ms, 64)
+        self.assertEqual(self.metadata.global_pitch_bend_advance_ms, 64)
         track, _ = convert_to_midi.decode_track(
             self.sequence,
             0,
@@ -70,6 +72,75 @@ class ProgramModulationTests(unittest.TestCase):
 
         self.assertLess(len(pitch_wheels), len(unthrottled_pitch_wheels))
         self.assertEqual(pitch_wheels[-1], 8192)
+
+    def test_global_advance_time_applies_to_unconfigured_programs(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            self.sequence,
+            0,
+            0,
+            "test",
+            program_modulation_enabled={(0, 24): False},
+            global_modulation_advance_ms=32,
+        )
+        unthrottled_track, _ = convert_to_midi.decode_track(
+            self.sequence,
+            0,
+            0,
+            "test",
+            program_modulation_enabled={(0, 24): False},
+        )
+
+        pitch_wheels = [
+            message
+            for _, _, message in track.events
+            if message[0] == 0xE0
+        ]
+        unthrottled_pitch_wheels = [
+            message
+            for _, _, message in unthrottled_track.events
+            if message[0] == 0xE0
+        ]
+
+        self.assertLess(len(pitch_wheels), len(unthrottled_pitch_wheels))
+
+    def test_global_pitch_bend_advance_time_reduces_portamento_wheel_events(self) -> None:
+        sequence = bytes((
+            0x08, 24,
+            0x04, 5,
+            0x01,
+            0xE1,
+            0x0D, 4,
+            0xE2,
+            0x04, 5,
+            0xE1,
+            0x17,
+        ))
+        track, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "test",
+            global_pitch_bend_advance_ms=64,
+        )
+        unthrottled_track, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "test",
+        )
+
+        pitch_wheels = [
+            message
+            for _, _, message in track.events
+            if message[0] == 0xE0
+        ]
+        unthrottled_pitch_wheels = [
+            message
+            for _, _, message in unthrottled_track.events
+            if message[0] == 0xE0
+        ]
+
+        self.assertLess(len(pitch_wheels), len(unthrottled_pitch_wheels))
 
     def test_unconfigured_program_keeps_cc1_vibrato(self) -> None:
         track, _ = convert_to_midi.decode_track(self.sequence, 0, 0, "test")
