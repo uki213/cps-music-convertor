@@ -57,6 +57,14 @@ python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --cc11-boost-percent 20
 python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --pan-edge-volume 0.7
 ```
 
+CC11（Expression）の減衰カーブを補正するガンマ値は`--volume-gamma`で変更できます。
+既定値は`0.7`で、CC11値`v`を`round(127 * (v / 127) ** gamma)`に変換します。
+`1.0`を指定すると補正しません。正の有限値を指定してください。
+
+```powershell
+python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --volume-gamma 0.8
+```
+
 プログラムチェンジのBank LSBに加算する場合は、`--bank-lsb-offset`
 を指定します。既定値は`2`で、`bank + offset`を0～127へクランプします。
 Bank MSBは124のままです。
@@ -139,7 +147,9 @@ the Atom、Super Street Fighter II Turbo、Vampire Saviorを収録していま�
 `<titlelist>` には、変換する各曲のシーケンスコードと表示名を記述します。
 `monomode="true"`を指定した曲では、タイ中の音程変更をピッチベンドではなく、
 同じtickで前のノートをオフにして次のノートをオンにするモノフォニックなノート切替として出力します。
-そのためピッチの滑らかな移行はなく、ノートごとに再発音されます。省略時は`false`です。
+そのためピッチの滑らかな移行はなく、ノートごとに再発音されます。また、この曲の全16
+MIDIチャンネルにはMono Onモードを設定します。省略時または`false`の場合は、
+タイ中の音程変更をピッチベンドで出し、全16チャンネルをPoly Onモードにします。
 
 ```xml
 <title code="0x06" monomode="true">Here Comes A New Charenger!</title>
@@ -165,6 +175,7 @@ GM Master Volumeは各MIDIファイルの先頭で127（最大）に設定しま
 トラック音量とトレモロは
 `trackVolume * expression / 127`として合成し、プログラムチェンジではリセットしません。
 このCC11値にパン位置の補正を適用し、中央から左右端へ離れるほど直線的に減衰させます。
+さらに`--volume-gamma`（既定値`0.7`）でCC11値をガンマ補正します。MIDI CC7は127に固定します。
 CPS-2の符号付きピッチベンドはMIDIピッチホイールに変換します。また、
 ポルタメントレートはタイでつながる音符間の連続的なピッチホイール変化として
 出力します。ビブラートは通常MIDI CC1（モジュレーション）へ量子化し、

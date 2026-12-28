@@ -697,9 +697,12 @@ def decode_track(
     global_pitch_bend_advance_ms: int | None = None,
     monomode_ties: bool = False,
     stop_tick: int | None = None,
+    volume_gamma: float = 0.7,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
+    if not math.isfinite(volume_gamma) or volume_gamma <= 0.0:
+        raise ValueError("volume gamma must be a positive finite number")
     track = Track(name=name, channel=channel)
     tempo_events: list[tuple[int, int]] = []
     pos = start
@@ -777,7 +780,9 @@ def decode_track(
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
         combined += expression_offset
         combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
-        track.add(at, 1, bytes((0xB0 | channel, 11, max(0, min(127, combined)))))
+        combined = max(0, min(127, combined))
+        combined = round(127 * (combined / 127) ** volume_gamma)
+        track.add(at, 0, bytes((0xB0 | channel, 11, combined)))
 
     def emit_pitch(at: int, frame_update: bool = False) -> None:
         nonlocal midi_wheel, midi_base_wheel, vibrato_frames_since_emit
@@ -1021,7 +1026,7 @@ def decode_track(
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
-                track.add(tick, 1, bytes((0xC0 | channel, program)))
+                track.add(tick, 2, bytes((0xC0 | channel, program)))
                 select_program_modulation(bank, program, tick)
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
@@ -1123,7 +1128,7 @@ def decode_track(
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
-                track.add(tick, 1, bytes((0xC0 | channel, program)))
+                track.add(tick, 2, bytes((0xC0 | channel, program)))
                 select_program_modulation(bank, program, tick)
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
@@ -1272,6 +1277,7 @@ def midi_file(
     tempo_events: list[tuple[int, int]],
     title: str,
     target_seconds: float | None = None,
+    monomode: bool = False,
 ) -> bytes:
     conductor_events: list[tuple[int, int, bytes]] = []
     conductor_events.append(
@@ -1306,8 +1312,9 @@ def midi_file(
         seen_tempos.add((tick, tempo))
         payload = b"\xFF\x51\x03" + tempo.to_bytes(3, "big")
         conductor_events.append((tick, -1, payload))
+    channel_mode_controller = 0x7E if monomode else 0x7F
     for channel in range(16):
-        conductor_events.append((0, -1, bytes((0xB0 | channel, 0x7E, 0x00))))
+        conductor_events.append((0, -1, bytes((0xB0 | channel, channel_mode_controller, 0x00))))
     if target_tick is not None:
         conductor_events.append((target_tick, 10, b"\xFF\x06\x00"))
     events = list(conductor_events)
@@ -1339,6 +1346,7 @@ def convert_game(
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
     pan_edge_volume: float = 1.0,
+    volume_gamma: float = 0.7,
 ) -> None:
     if unity_key_reference is not None and not 0 <= unity_key_reference <= 127:
         raise ValueError("unity key reference must be between 0 and 127")
@@ -1346,6 +1354,8 @@ def convert_game(
         raise ValueError("CC11 boost percentage must not be negative")
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
+    if not math.isfinite(volume_gamma) or volume_gamma <= 0.0:
+        raise ValueError("volume gamma must be a positive finite number")
     metadata = read_game_metadata(xml_path)
     data = load_code_rom(metadata)
     wav_count = 0
@@ -1440,6 +1450,7 @@ def convert_game(
                         if slot in forever_loop_slots
                         else None
                     ),
+                    volume_gamma=volume_gamma,
                 )
                 song_tracks.append(track)
                 song_tempo_events.extend(tempos)
@@ -1473,7 +1484,13 @@ def convert_game(
 
         filename = f"{code:02x}_{safe_filename(title)}.mid"
         (output_dir / filename).write_bytes(
-            midi_file(tracks, tempo_events, title, target_seconds)
+            midi_file(
+                tracks,
+                tempo_events,
+                title,
+                target_seconds,
+                monomode=code in metadata.monomode_titles,
+            )
         )
         generated += 1
         total_notes += sum(track.note_count for track in tracks)
@@ -1523,6 +1540,13 @@ if __name__ == "__main__":
         metavar="MULTIPLIER",
         help="CC11 multiplier at hard left/right pan (default: 1.0; linearly interpolated from center)",
     )
+    parser.add_argument(
+        "--volume-gamma",
+        type=float,
+        default=0.7,
+        metavar="GAMMA",
+        help="gamma-correct CC11 Expression values (default: 0.7; must be positive and finite)",
+    )
     arguments = parser.parse_args()
     convert_game(
         arguments.game_xml,
@@ -1532,4 +1556,5 @@ if __name__ == "__main__":
         arguments.bank_lsb_offset,
         arguments.cc11_boost_percent,
         arguments.pan_edge_volume,
+        arguments.volume_gamma,
     )

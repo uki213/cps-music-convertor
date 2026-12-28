@@ -11,6 +11,7 @@
     </romlist>
     <midi>
         <transpose prg="25" bank="0" value="-12" />
+        <transpose prg="40" bank="0" value="-24" />
         <transpose prg="0" bank="0" value="24" />
         <transpose prg="1" bank="0" value="23" />
         <transpose prg="2" bank="0" value="20" />
@@ -19,6 +20,7 @@
         <transpose prg="5" bank="0" value="-6" />
         <transpose prg="6" bank="0" value="19" />
         <transpose prg="11" bank="0" value="3" />
+        <transpose prg="18" bank="0" value="21" />
         <transpose prg="60" bank="0" value="22" />
         <modulation advance-time="64" />
         <pitch-bend advance-time="64" />

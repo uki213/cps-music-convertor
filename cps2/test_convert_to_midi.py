@@ -57,6 +57,18 @@ class TitleMonomodeTests(unittest.TestCase):
         self.assertEqual(note_offs[1][0], note_ons[2][0])
         self.assertFalse(pitch_bends)
 
+    def test_midi_channel_modes_follow_monomode_setting(self) -> None:
+        monomode_file = convert_to_midi.midi_file([], [], "Mono", monomode=True)
+        polymode_file = convert_to_midi.midi_file([], [], "Poly", monomode=False)
+
+        for channel in range(16):
+            mono_message = bytes((0xB0 | channel, 0x7E, 0x00))
+            poly_message = bytes((0xB0 | channel, 0x7F, 0x00))
+            self.assertIn(mono_message, monomode_file)
+            self.assertNotIn(poly_message, monomode_file)
+            self.assertIn(poly_message, polymode_file)
+            self.assertNotIn(mono_message, polymode_file)
+
 
 class ForeverLoopTests(unittest.TestCase):
     def test_forever_loop_after_counted_loop_is_detected(self) -> None:
@@ -415,7 +427,7 @@ class PanVolumeCompensationTests(unittest.TestCase):
                 ]
 
                 self.assertEqual(pan_values, [expected_pan])
-                self.assertEqual(expression_values, [127, 89, 45])
+                self.assertEqual(expression_values, [127, 99, 61])
 
     def test_default_does_not_attenuate_hard_pan(self) -> None:
         track, _ = convert_to_midi.decode_track(
@@ -434,7 +446,86 @@ class PanVolumeCompensationTests(unittest.TestCase):
         self.assertEqual(expression_values, [127, 127])
 
 
+class VolumeGammaTests(unittest.TestCase):
+    def test_default_gamma_corrects_expression_and_gamma_one_preserves_it(self) -> None:
+        sequence = bytes((0x1C, 63, 0x17))
+
+        corrected, _ = convert_to_midi.decode_track(sequence, 0, 0, "corrected")
+        unchanged, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "unchanged",
+            volume_gamma=1.0,
+        )
+
+        corrected_expression = [
+            message[2]
+            for _, _, message in corrected.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+        unchanged_expression = [
+            message[2]
+            for _, _, message in unchanged.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+
+        self.assertEqual(corrected_expression, [127, 79])
+        self.assertEqual(unchanged_expression, [127, 64])
+
+    def test_zero_expression_stays_zero(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x1C, 127, 0x17)),
+            0,
+            0,
+            "silent",
+        )
+
+        expression_values = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+
+        self.assertEqual(expression_values[-1], 0)
+
+    def test_gamma_must_be_positive_and_finite(self) -> None:
+        for gamma in (0.0, -0.5, float("inf"), float("nan")):
+            with self.subTest(gamma=gamma):
+                with self.assertRaisesRegex(ValueError, "volume gamma"):
+                    convert_to_midi.decode_track(
+                        bytes((0x17,)),
+                        0,
+                        0,
+                        "invalid gamma",
+                        volume_gamma=gamma,
+                    )
+
+
 class MidiTrackCompressionTests(unittest.TestCase):
+    def test_volume_expression_precede_program_change_at_same_tick(self) -> None:
+        track = convert_to_midi.make_midi_track(
+            [
+                (10, 2, bytes((0xC0, 26))),
+                (10, 1, bytes((0xB0, 32, 2))),
+                (10, 0, bytes((0xB0, 11, 80))),
+                (10, 0, bytes((0xB0, 7, 127))),
+            ],
+            "test",
+        )
+
+        payload = track[8:]
+        volume_index = payload.find(bytes((0xB0, 7, 127)))
+        expression_index = payload.find(bytes((0xB0, 11, 80)))
+        bank_index = payload.find(bytes((0xB0, 32, 2)))
+        program_index = payload.find(bytes((0xC0, 26)))
+
+        self.assertGreaterEqual(volume_index, 0)
+        self.assertGreater(expression_index, -1)
+        self.assertLess(volume_index, bank_index)
+        self.assertLess(expression_index, bank_index)
+        self.assertGreater(program_index, bank_index)
+
     def test_last_expression_wins_at_same_tick(self) -> None:
         track = convert_to_midi.make_midi_track(
             [
