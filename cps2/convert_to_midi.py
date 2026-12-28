@@ -689,7 +689,7 @@ def decode_track(
     program_transposes: dict[tuple[int, int], int] | None = None,
     program_modulation_enabled: dict[tuple[int, int], bool] | None = None,
     program_modulation_advance_ms: dict[tuple[int, int], int] | None = None,
-    pan_edge_volume: float = 1.0,
+    pan_edge_volume: float = 0.8,
     global_transpose_timeline: tuple[tuple[int, int], ...] | None = None,
     global_modulation_enabled: bool | None = None,
     global_modulation_advance_ms: int | None = None,
@@ -697,7 +697,7 @@ def decode_track(
     global_pitch_bend_advance_ms: int | None = None,
     monomode_ties: bool = False,
     stop_tick: int | None = None,
-    volume_gamma: float = 0.7,
+    volume_gamma: float = 0.6,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
@@ -1345,8 +1345,8 @@ def convert_game(
     expression_offset: int = 0,
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
-    pan_edge_volume: float = 1.0,
-    volume_gamma: float = 0.7,
+    pan_edge_volume: float = 0.8,
+    volume_gamma: float = 0.6,
 ) -> None:
     if unity_key_reference is not None and not 0 <= unity_key_reference <= 127:
         raise ValueError("unity key reference must be between 0 and 127")
@@ -1536,16 +1536,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--pan-edge-volume",
         type=float,
-        default=1.0,
+        default=0.8,
         metavar="MULTIPLIER",
-        help="CC11 multiplier at hard left/right pan (default: 1.0; linearly interpolated from center)",
+        help="CC11 multiplier at hard left/right pan (default: 0.8; linearly interpolated from center)",
     )
     parser.add_argument(
         "--volume-gamma",
         type=float,
-        default=0.7,
+        default=0.6,
         metavar="GAMMA",
-        help="gamma-correct CC11 Expression values (default: 0.7; must be positive and finite)",
+        help="gamma-correct CC11 Expression values (default: 0.6; must be positive and finite)",
     )
     arguments = parser.parse_args()
     convert_game(

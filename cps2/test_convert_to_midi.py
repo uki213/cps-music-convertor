@@ -427,9 +427,9 @@ class PanVolumeCompensationTests(unittest.TestCase):
                 ]
 
                 self.assertEqual(pan_values, [expected_pan])
-                self.assertEqual(expression_values, [127, 99, 61])
+                self.assertEqual(expression_values, [127, 103, 68])
 
-    def test_default_does_not_attenuate_hard_pan(self) -> None:
+    def test_default_attenuates_hard_pan(self) -> None:
         track, _ = convert_to_midi.decode_track(
             bytes((0x18, 32, 0x17)),
             0,
@@ -443,7 +443,7 @@ class PanVolumeCompensationTests(unittest.TestCase):
             if message[0] == 0xB0 and message[1] == 11
         ]
 
-        self.assertEqual(expression_values, [127, 127])
+        self.assertEqual(expression_values, [127, 111])
 
 
 class VolumeGammaTests(unittest.TestCase):
@@ -470,7 +470,7 @@ class VolumeGammaTests(unittest.TestCase):
             if message[0] == 0xB0 and message[1] == 11
         ]
 
-        self.assertEqual(corrected_expression, [127, 79])
+        self.assertEqual(corrected_expression, [127, 84])
         self.assertEqual(unchanged_expression, [127, 64])
 
     def test_zero_expression_stays_zero(self) -> None:
