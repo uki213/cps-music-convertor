@@ -156,6 +156,32 @@ MIDIチャンネルにはMono Onモードを設定します。省略時または
 <title code="0x07" time="2:04">Savage Land (Wolverine)</title>
 ```
 
+曲ごとの特定トラックだけ、ExpressionまたはAll Sound Offの出力方法を変更できます。
+`<track no="5">`はトラック番号を指定し、`no`を省略すると曲内の全16トラックが対象です。
+トラック番号は1始まりです。
+
+```xml
+<title code="0x06" monomode="true">
+    Here Comes A New Charenger!
+    <track>
+        <expression fixed="true" />
+    </track>
+</title>
+
+<title code="0x07" time="2:04">
+    Savage Land (Wolverine)
+    <track no="6">
+        <all-sound-off value="true" />
+    </track>
+</title>
+```
+
+`<expression fixed="true" />`では、対象トラックのCC11を曲全体で127に固定します。
+トラック音量、トレモロ、パン位置に由来する音量はノートオンのベロシティへ反映します。
+これによりCC11のイベント数を増やさず、音量はベロシティで制御できます。
+`<all-sound-off value="true" />`では、対象トラックでプログラムチェンジを発行する前に
+MIDI CC120（All Sound Off）を出力します。
+
 `time="M:SS"`を指定すると、MIDIの再生時間を指定時間にします。
 無限ループの曲では指定時間までループを展開し、それ以降のイベントは出力しません。
 通常トラックの演奏が指定時間より早く終わる場合、残りは無音になります。
@@ -176,6 +202,8 @@ GM Master Volumeは各MIDIファイルの先頭で127（最大）に設定しま
 `trackVolume * expression / 127`として合成し、プログラムチェンジではリセットしません。
 このCC11値にパン位置の補正を適用し、中央から左右端へ離れるほど直線的に減衰させます。
 さらに`--volume-gamma`（既定値`0.6`）でCC11値をガンマ補正します。MIDI CC7は127に固定します。
+`<expression fixed="true" />`を指定したトラックではCC11を常に127に固定し、
+このトラックの音量をノートオンベロシティへ移します。
 CPS-2の符号付きピッチベンドはMIDIピッチホイールに変換します。また、
 ポルタメントレートはタイでつながる音符間の連続的なピッチホイール変化として
 出力します。ビブラートは通常MIDI CC1（モジュレーション）へ量子化し、

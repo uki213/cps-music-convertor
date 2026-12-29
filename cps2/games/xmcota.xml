@@ -45,7 +45,7 @@
         <title code="0x0b" time="2:09">On the Blackbird (Storm)</title>
         <title code="0x0c" time="2:04">Ice on the Beach (Iceman)</title>
         <title code="0x05">Winner</title>
-        <title code="0x06">
+        <title code="0x06" monomode="true">
         Here Comes A New Charenger!
             <track>
                 <expression fixed="true" />
@@ -57,7 +57,7 @@
         <title code="0x10" time="2:03">Genosha (Sentinel)</title>
         <title code="0x11" time="1:38">Space Port (Juggernaut)</title>
         <title code="0x12" time="2:13">Avalon (Magneto)</title>
-        <title code="0x18"  monomode="true" time="0:55">Ending - The Theme of Battle</title>
+        <title code="0x18" monomode="true" time="0:55">Ending - The Theme of Battle</title>
         <title code="0x13" time="1:20">Ending - Forest</title>
         <title code="0x14" time="1:09">Ending - Summer Beach</title>
         <title code="0x15" time="0:43">Ending - The Theme of Mojo 1</title>
