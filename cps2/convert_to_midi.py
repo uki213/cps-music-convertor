@@ -112,6 +112,8 @@ class GameMetadata:
     titles: dict[int, str]
     title_times: dict[int, float]
     monomode_titles: frozenset[int]
+    fixed_expression_tracks: dict[int, frozenset[int]]
+    all_sound_off_tracks: dict[int, frozenset[int]]
     program_transposes: dict[tuple[int, int], int]
     program_modulation_enabled: dict[tuple[int, int], bool]
     program_modulation_advance_ms: dict[tuple[int, int], int]
@@ -205,6 +207,8 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
     titles: dict[int, str] = {}
     title_times: dict[int, float] = {}
     monomode_titles: set[int] = set()
+    fixed_expression_tracks: dict[int, frozenset[int]] = {}
+    all_sound_off_tracks: dict[int, frozenset[int]] = {}
     for title in titles_element.findall("title"):
         code_text = title.get("code", "")
         try:
@@ -237,6 +241,48 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
             )
         if monomode_value == "true":
             monomode_titles.add(code)
+        fixed_tracks: set[int] = set()
+        all_sound_off_tracks_for_title: set[int] = set()
+        for track_element in title.findall("track"):
+            track_text = track_element.get("no")
+            if track_text is None:
+                track_slots = set(range(16))
+            else:
+                try:
+                    track_no = int(track_text, 0)
+                except ValueError as error:
+                    raise ValueError(
+                        f"invalid track number {track_text!r} for song code {code_text!r}"
+                    ) from error
+                if not 1 <= track_no <= 16:
+                    raise ValueError(
+                        f"invalid track number {track_text!r} for song code {code_text!r}"
+                    )
+                track_slots = {track_no - 1}
+            expression_element = track_element.find("expression")
+            if expression_element is not None:
+                fixed_value = expression_element.get("fixed", "").strip().lower()
+                if fixed_value not in ("true", "false"):
+                    raise ValueError(
+                        f"invalid fixed expression value {fixed_value!r} for "
+                        f"track {track_text!r} in song code {code_text!r}"
+                    )
+                if fixed_value == "true":
+                    fixed_tracks.update(track_slots)
+            all_sound_off_element = track_element.find("all-sound-off")
+            if all_sound_off_element is not None:
+                all_sound_off_value = all_sound_off_element.get("value", "").strip().lower()
+                if all_sound_off_value not in ("true", "false"):
+                    raise ValueError(
+                        f"invalid all-sound-off value {all_sound_off_value!r} for "
+                        f"track {track_text!r} in song code {code_text!r}"
+                    )
+                if all_sound_off_value == "true":
+                    all_sound_off_tracks_for_title.update(track_slots)
+        if fixed_tracks:
+            fixed_expression_tracks[code] = frozenset(fixed_tracks)
+        if all_sound_off_tracks_for_title:
+            all_sound_off_tracks[code] = frozenset(all_sound_off_tracks_for_title)
         titles[code] = name
     if not titles:
         raise ValueError(f"no <title> entries in {xml_path}")
@@ -384,6 +430,8 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         titles=titles,
         title_times=title_times,
         monomode_titles=frozenset(monomode_titles),
+        fixed_expression_tracks=fixed_expression_tracks,
+        all_sound_off_tracks=all_sound_off_tracks,
         program_transposes=program_transposes,
         program_modulation_enabled=program_modulation_enabled,
         program_modulation_advance_ms=program_modulation_advance_ms,
@@ -696,6 +744,8 @@ def decode_track(
     program_pitch_bend_advance_ms: dict[tuple[int, int], int] | None = None,
     global_pitch_bend_advance_ms: int | None = None,
     monomode_ties: bool = False,
+    fixed_expression: bool = False,
+    all_sound_off: bool = False,
     stop_tick: int | None = None,
     volume_gamma: float = 0.6,
 ) -> tuple[Track, list[tuple[int, int]]]:
@@ -754,12 +804,15 @@ def decode_track(
         return shared_global_transpose
 
     track.add(0, 0, bytes((0xB0 | channel, 7, 127)))
-    initial_expression = round(127 * (100 + expression_boost_percent) / 100)
-    initial_expression += expression_offset
-    initial_expression = round(
-        initial_expression * pan_volume_multiplier(pan, pan_edge_volume)
-    )
-    track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, initial_expression)))))
+    if fixed_expression:
+        track.add(0, 0, bytes((0xB0 | channel, 11, 127)))
+    else:
+        initial_expression = round(127 * (100 + expression_boost_percent) / 100)
+        initial_expression += expression_offset
+        initial_expression = round(
+            initial_expression * pan_volume_multiplier(pan, pan_edge_volume)
+        )
+        track.add(0, 0, bytes((0xB0 | channel, 11, max(0, min(127, initial_expression)))))
 
     def modulation_depth() -> int:
         if vibrato_depth <= 42:
@@ -776,6 +829,8 @@ def decode_track(
             track.add(at, 1, bytes((0xB0 | channel, 1, value)))
 
     def emit_expression(at: int) -> None:
+        if fixed_expression:
+            return
         base_expression = round(track_volume * expression_volume / 127)
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
         combined += expression_offset
@@ -783,6 +838,14 @@ def decode_track(
         combined = max(0, min(127, combined))
         combined = round(127 * (combined / 127) ** volume_gamma)
         track.add(at, 0, bytes((0xB0 | channel, 11, combined)))
+
+    def fixed_velocity() -> int:
+        base_expression = round(track_volume * expression_volume / 127)
+        combined = round(base_expression * (100 + expression_boost_percent) / 100)
+        combined += expression_offset
+        combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
+        combined = max(0, min(127, combined))
+        return round(127 * (combined / 127) ** volume_gamma)
 
     def emit_pitch(at: int, frame_update: bool = False) -> None:
         nonlocal midi_wheel, midi_base_wheel, vibrato_frames_since_emit
@@ -868,8 +931,8 @@ def decode_track(
             portamento_offset = float(glide_from_key - key) if glide_from_key is not None else 0.0
             portamento_target = 0.0
             emit_pitch(at)
-            # ボリューム情報を考慮してヴェロシティを設定
-            track.add(at, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+            velocity = fixed_velocity() if fixed_expression else NOTE_VELOCITY
+            track.add(at, 2, bytes((0x90 | channel, key, velocity)))
             track.note_count += 1
 
     def tie_pitch(at: int, key: int) -> None:
@@ -881,7 +944,8 @@ def decode_track(
             if key == midi_note_key or not 0 <= key <= 127:
                 return
             track.add(at, 0, bytes((0x80 | channel, midi_note_key, 0)))
-            track.add(at, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+            velocity = fixed_velocity() if fixed_expression else NOTE_VELOCITY
+            track.add(at, 2, bytes((0x90 | channel, key, velocity)))
             midi_note_key = key
             portamento_offset = 0.0
             portamento_target = 0.0
@@ -1026,6 +1090,8 @@ def decode_track(
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
+                if all_sound_off:
+                    track.add(tick, 1, bytes((0xB0 | channel, 120, 0)))
                 track.add(tick, 2, bytes((0xC0 | channel, program)))
                 select_program_modulation(bank, program, tick)
             elif status == 0x09:
@@ -1128,6 +1194,8 @@ def decode_track(
                     )
                 track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
                 track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
+                if all_sound_off:
+                    track.add(tick, 1, bytes((0xB0 | channel, 120, 0)))
                 track.add(tick, 2, bytes((0xC0 | channel, program)))
                 select_program_modulation(bank, program, tick)
         else:
@@ -1445,6 +1513,8 @@ def convert_game(
                     metadata.program_pitch_bend_advance_ms,
                     metadata.global_pitch_bend_advance_ms,
                     monomode_ties=code in metadata.monomode_titles,
+                    fixed_expression=slot in metadata.fixed_expression_tracks.get(code, frozenset()),
+                    all_sound_off=slot in metadata.all_sound_off_tracks.get(code, frozenset()),
                     stop_tick=(
                         stop_tick
                         if slot in forever_loop_slots

@@ -13,6 +13,21 @@ class TitleMonomodeTests(unittest.TestCase):
     def test_title_monomode_attribute_is_parsed(self) -> None:
         self.assertEqual(self.metadata.monomode_titles, frozenset({0x06}))
 
+    def test_fixed_expression_track_is_parsed_per_title(self) -> None:
+        self.assertEqual(
+            self.metadata.fixed_expression_tracks,
+            {
+                0x03: frozenset({4, 8}),
+                0x06: frozenset(range(16)),
+            },
+        )
+
+    def test_all_sound_off_track_is_parsed_per_title(self) -> None:
+        self.assertEqual(
+            self.metadata.all_sound_off_tracks,
+            {0x07: frozenset({5, 11})},
+        )
+
     def test_invalid_title_monomode_value_is_rejected(self) -> None:
         with TemporaryDirectory() as temp_dir:
             invalid_xml = Path(temp_dir) / "xmcota.xml"
@@ -178,6 +193,20 @@ class ProgramModulationTests(unittest.TestCase):
             Path(__file__).parent / "games" / "xmcota.xml"
         )
         self.sequence = bytes((0x08, 24, 0x1B, 30, 0x04, 5, 0xE1, 0x17))
+
+    def test_all_sound_off_is_emitted_on_program_change(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x08, 24, 0x17)),
+            0,
+            0,
+            "all sound off",
+            all_sound_off=True,
+        )
+
+        self.assertIn(
+            bytes((0xB0, 120, 0)),
+            [message for _, _, message in track.events],
+        )
 
     def test_false_config_uses_pitchwheel_vibrato(self) -> None:
         self.assertEqual(
@@ -447,6 +476,29 @@ class PanVolumeCompensationTests(unittest.TestCase):
 
 
 class VolumeGammaTests(unittest.TestCase):
+    def test_fixed_expression_moves_volume_to_velocity(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x1C, 63, 0x04, 5, 0xE1, 0x17)),
+            0,
+            0,
+            "fixed",
+            fixed_expression=True,
+        )
+
+        expression_values = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+        note_velocities = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0x90
+        ]
+
+        self.assertEqual(expression_values, [127])
+        self.assertEqual(note_velocities, [84])
+
     def test_default_gamma_corrects_expression_and_gamma_one_preserves_it(self) -> None:
         sequence = bytes((0x1C, 63, 0x17))
 
