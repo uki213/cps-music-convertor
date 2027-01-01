@@ -85,6 +85,190 @@ class TitleMonomodeTests(unittest.TestCase):
             self.assertNotIn(mono_message, polymode_file)
 
 
+class MidiDtrackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.xml_path = Path(__file__).parent / "games" / "xmcota.xml"
+        self.metadata = convert_to_midi.read_game_metadata(self.xml_path)
+
+    def test_dtrack_mappings_are_scoped_to_song_and_track(self) -> None:
+        source_programs = {
+            (1, 90),
+            (1, 9),
+            (0, 120),
+            (1, 25),
+            (1, 0),
+            (1, 2),
+            (0, 119),
+        }
+        self.assertEqual(
+            set(self.metadata.track_program_dtracks[(0x19, 0)]),
+            source_programs,
+        )
+        self.assertEqual(
+            set(self.metadata.track_program_dtracks[(0x19, 13)]),
+            source_programs,
+        )
+        self.assertEqual(
+            self.metadata.track_program_dtracks[(0x19, 0)][(1, 90)],
+            convert_to_midi.DTrackMapping(note=0, target_program=0),
+        )
+        self.assertEqual(
+            self.metadata.track_program_dtracks[(0x19, 0)][(1, 9)],
+            convert_to_midi.DTrackMapping(note=1, target_program=0),
+        )
+        self.assertEqual(
+            self.metadata.track_program_dtracks[(0x19, 0)][(0, 119)],
+            convert_to_midi.DTrackMapping(note=6, target_program=0),
+        )
+        self.assertEqual(
+            self.metadata.track_program_dtracks[(0x19, 13)][(1, 90)],
+            convert_to_midi.DTrackMapping(note=0, target_program=1),
+        )
+        self.assertNotIn((0x19, 1), self.metadata.track_program_dtracks)
+        self.assertNotIn((0x18, 0), self.metadata.track_program_dtracks)
+        self.assertEqual(self.metadata.program_rules_for_track(0x19, 1)[1], {})
+
+    def test_dtrack_program_uses_mapped_bank_program_and_note(self) -> None:
+        transposes, dtracks = self.metadata.program_rules_for_track(0x19, 0)
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x08, 0xDA, 0x45, 0x17)),
+            0,
+            0,
+            "dtrack",
+            program_transposes=transposes,
+            program_dtracks=dtracks,
+        )
+
+        messages = [message for _, _, message in track.events]
+        self.assertIn(bytes((0xB0, 0, 125)), messages)
+        self.assertIn(bytes((0xB0, 32, 0)), messages)
+        self.assertIn(bytes((0xC0, 0)), messages)
+        self.assertIn(bytes((0x90, 0, convert_to_midi.NOTE_VELOCITY)), messages)
+        self.assertIn(bytes((0x80, 0, 0)), messages)
+
+        _, track_14_dtracks = self.metadata.program_rules_for_track(0x19, 13)
+        track_14, _ = convert_to_midi.decode_track(
+            bytes((0x08, 0xDA, 0x45, 0x17)),
+            0,
+            13,
+            "dtrack 14",
+            program_dtracks=track_14_dtracks,
+        )
+        track_14_messages = [message for _, _, message in track_14.events]
+        self.assertIn(bytes((0xC0 | 13, 1)), track_14_messages)
+        self.assertIn(bytes((0x90 | 13, 0, convert_to_midi.NOTE_VELOCITY)), track_14_messages)
+
+    def test_dtrack_to_program_is_used_for_program_change(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "xmcota.xml"
+            xml_path.write_text(
+                self.xml_path.read_text(encoding="utf-8").replace(
+                    'note="0" to="0"',
+                    'note="0" to="7"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            metadata = convert_to_midi.read_game_metadata(xml_path)
+
+        dtracks = metadata.track_program_dtracks[(0x19, 0)]
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x08, 0xDA, 0x45, 0x17)),
+            0,
+            0,
+            "dtrack",
+            program_dtracks=dtracks,
+        )
+
+        self.assertIn(
+            bytes((0xC0, 7)),
+            [message for _, _, message in track.events],
+        )
+
+    def test_dtrack_keeps_channel_volume_fixed_and_uses_note_velocity(self) -> None:
+        _, dtracks = self.metadata.program_rules_for_track(0x19, 0)
+        sequence = bytes(
+            (0x08, 0xDA, 0x1C, 127, 0x45, 0x08, 24, 0x45, 0x17)
+        )
+        track, _ = convert_to_midi.decode_track(
+            sequence,
+            0,
+            0,
+            "dtrack volume",
+            program_dtracks=dtracks,
+        )
+
+        volume_values = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0xB0 and message[1] == 7
+        ]
+        expression_values = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0xB0 and message[1] == 11
+        ]
+        note_velocities = [
+            message[2]
+            for _, _, message in track.events
+            if message[0] == 0x90
+        ]
+
+        self.assertTrue(volume_values)
+        self.assertTrue(all(value == 127 for value in volume_values))
+        self.assertIn(127, expression_values)
+        self.assertIn(0, expression_values)
+        self.assertTrue(
+            all(
+                message[2] == 127
+                for tick, _, message in track.events
+                if tick == 0 and message[0] == 0xB0 and message[1] == 11
+            )
+        )
+        self.assertTrue(
+            any(
+                tick > 0 and message[1] == 11 and message[2] == 0
+                for tick, _, message in track.events
+                if message[0] == 0xB0
+            )
+        )
+        self.assertEqual(note_velocities, [0, 127])
+
+    def test_dtrack_note_and_target_program_ranges_are_validated(self) -> None:
+        for invalid_attribute, value, message in (
+            ("note", "128", "dtrack note"),
+            ("to", "128", "dtrack 'to' program"),
+        ):
+            with self.subTest(attribute=invalid_attribute), TemporaryDirectory() as temp_dir:
+                invalid_xml = Path(temp_dir) / "xmcota.xml"
+                invalid_xml.write_text(
+                    self.xml_path.read_text(encoding="utf-8").replace(
+                        f'{invalid_attribute}="0"',
+                        f'{invalid_attribute}="{value}"',
+                        1,
+                    ),
+                    encoding="utf-8",
+                )
+
+                with self.assertRaisesRegex(ValueError, message):
+                    convert_to_midi.read_game_metadata(invalid_xml)
+
+    def test_legacy_dtruck_attribute_is_rejected_with_migration_hint(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            invalid_xml = Path(temp_dir) / "xmcota.xml"
+            invalid_xml.write_text(
+                self.xml_path.read_text(encoding="utf-8").replace(
+                    '<dtrack prg="90" bank="1" note="0" to="0" />',
+                    '<transpose prg="90" bank="1" value="0" dtruck="0" />',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "use a <dtrack> element"):
+                convert_to_midi.read_game_metadata(invalid_xml)
+
+
 class ForeverLoopTests(unittest.TestCase):
     def test_forever_loop_after_counted_loop_is_detected(self) -> None:
         sequence = bytes((0x21, 0x0E, 2, 4, 0x16, 0xFF, 0xF9))

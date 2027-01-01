@@ -104,6 +104,12 @@ class Track:
 
 
 @dataclass(frozen=True)
+class DTrackMapping:
+    note: int
+    target_program: int
+
+
+@dataclass(frozen=True)
 class GameMetadata:
     archive: str
     name: str
@@ -114,6 +120,10 @@ class GameMetadata:
     monomode_titles: frozenset[int]
     fixed_expression_tracks: dict[int, frozenset[int]]
     all_sound_off_tracks: dict[int, frozenset[int]]
+    track_program_transposes: dict[tuple[int, int], dict[tuple[int, int], int]]
+    track_program_dtracks: dict[
+        tuple[int, int], dict[tuple[int, int], DTrackMapping]
+    ]
     program_transposes: dict[tuple[int, int], int]
     program_modulation_enabled: dict[tuple[int, int], bool]
     program_modulation_advance_ms: dict[tuple[int, int], int]
@@ -126,6 +136,21 @@ class GameMetadata:
     instrument_table_format: str
     sample_table_offset: int | None
     sample_table_length: int | None
+
+    def program_rules_for_track(
+        self,
+        song_code: int,
+        track_slot: int,
+    ) -> tuple[
+        dict[tuple[int, int], int],
+        dict[tuple[int, int], DTrackMapping],
+    ]:
+        key = (song_code, track_slot)
+        transposes = dict(self.program_transposes)
+        track_transposes = self.track_program_transposes.get(key, {})
+        transposes.update(track_transposes)
+        dtracks = dict(self.track_program_dtracks.get(key, {}))
+        return transposes, dtracks
 
 
 @dataclass(frozen=True)
@@ -209,6 +234,10 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
     monomode_titles: set[int] = set()
     fixed_expression_tracks: dict[int, frozenset[int]] = {}
     all_sound_off_tracks: dict[int, frozenset[int]] = {}
+    track_program_transposes: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
+    track_program_dtracks: dict[
+        tuple[int, int], dict[tuple[int, int], DTrackMapping]
+    ] = {}
     for title in titles_element.findall("title"):
         code_text = title.get("code", "")
         try:
@@ -279,6 +308,76 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                     )
                 if all_sound_off_value == "true":
                     all_sound_off_tracks_for_title.update(track_slots)
+            for transpose_element in track_element.findall("transpose"):
+                try:
+                    bank = int(transpose_element.get("bank", ""), 0)
+                    program = int(transpose_element.get("prg", ""), 0)
+                    transpose = int(transpose_element.get("value", ""), 0)
+                except ValueError as error:
+                    raise ValueError(
+                        f"invalid MIDI transpose entry for track {track_text!r} "
+                        f"in song code {code_text!r}"
+                    ) from error
+                if (
+                    not 0 <= bank <= 3
+                    or not 0 <= program <= 127
+                    or not -127 <= transpose <= 127
+                ):
+                    raise ValueError(
+                        f"MIDI transpose bank, prg, or value is out of range for "
+                        f"track {track_text!r} in song code {code_text!r}"
+                    )
+                if transpose_element.get("dtruck") is not None:
+                    raise ValueError(
+                        f"'dtruck' is no longer supported for track {track_text!r} "
+                        f"in song code {code_text!r}; use a <dtrack> element"
+                    )
+                key = (bank, program)
+                for track_slot in track_slots:
+                    track_key = (code, track_slot)
+                    transpose_rules = track_program_transposes.setdefault(track_key, {})
+                    if key in transpose_rules:
+                        raise ValueError(
+                            f"duplicate MIDI transpose for bank {bank}, prg {program}, "
+                            f"track {track_text!r} in song code {code_text!r}"
+                        )
+                    transpose_rules[key] = transpose
+            for dtrack_element in track_element.findall("dtrack"):
+                try:
+                    bank = int(dtrack_element.get("bank", ""), 0)
+                    program = int(dtrack_element.get("prg", ""), 0)
+                    note = int(dtrack_element.get("note", ""), 0)
+                    target_program = int(dtrack_element.get("to", ""), 0)
+                except ValueError as error:
+                    raise ValueError(
+                        f"invalid MIDI dtrack entry for track {track_text!r} "
+                        f"in song code {code_text!r}"
+                    ) from error
+                if not 0 <= bank <= 3 or not 0 <= program <= 127:
+                    raise ValueError(
+                        f"MIDI dtrack bank or prg is out of range for track "
+                        f"{track_text!r} in song code {code_text!r}"
+                    )
+                if not 0 <= note <= 127:
+                    raise ValueError(
+                        f"MIDI dtrack note is out of range for track "
+                        f"{track_text!r} in song code {code_text!r}"
+                    )
+                if not 0 <= target_program <= 127:
+                    raise ValueError(
+                        f"MIDI dtrack 'to' program is out of range for track "
+                        f"{track_text!r} in song code {code_text!r}"
+                    )
+                key = (bank, program)
+                for track_slot in track_slots:
+                    track_key = (code, track_slot)
+                    dtrack_rules = track_program_dtracks.setdefault(track_key, {})
+                    if key in dtrack_rules:
+                        raise ValueError(
+                            f"duplicate MIDI dtrack for bank {bank}, prg {program}, "
+                            f"track {track_text!r} in song code {code_text!r}"
+                        )
+                    dtrack_rules[key] = DTrackMapping(note, target_program)
         if fixed_tracks:
             fixed_expression_tracks[code] = frozenset(fixed_tracks)
         if all_sound_off_tracks_for_title:
@@ -299,6 +398,10 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                 raise ValueError(f"invalid MIDI transpose entry in {xml_path}") from error
             if not 0 <= bank <= 3 or not 0 <= program <= 127 or not -127 <= transpose <= 127:
                 raise ValueError(f"MIDI transpose bank, prg, or value is out of range in {xml_path}")
+            if transpose_element.get("dtruck") is not None:
+                raise ValueError(
+                    f"'dtruck' is no longer supported in {xml_path}; use a <dtrack> element"
+                )
             key = (bank, program)
             if key in program_transposes:
                 raise ValueError(
@@ -432,6 +535,8 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         monomode_titles=frozenset(monomode_titles),
         fixed_expression_tracks=fixed_expression_tracks,
         all_sound_off_tracks=all_sound_off_tracks,
+        track_program_transposes=track_program_transposes,
+        track_program_dtracks=track_program_dtracks,
         program_transposes=program_transposes,
         program_modulation_enabled=program_modulation_enabled,
         program_modulation_advance_ms=program_modulation_advance_ms,
@@ -748,6 +853,7 @@ def decode_track(
     all_sound_off: bool = False,
     stop_tick: int | None = None,
     volume_gamma: float = 0.6,
+    program_dtracks: dict[tuple[int, int], DTrackMapping] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     if not 0.0 <= pan_edge_volume <= 1.0:
         raise ValueError("pan edge volume must be between 0.0 and 1.0")
@@ -765,6 +871,7 @@ def decode_track(
     shared_global_transpose = 0
     instrument_transpose = 0
     program_transpose = 0
+    dtrack: DTrackMapping | None = None
     pitch_vibrato_enabled = False
     pitch_vibrato_interval_frames: int | None = None
     vibrato_frames_since_emit = 0
@@ -829,7 +936,7 @@ def decode_track(
             track.add(at, 1, bytes((0xB0 | channel, 1, value)))
 
     def emit_expression(at: int) -> None:
-        if fixed_expression:
+        if fixed_expression or dtrack is not None:
             return
         base_expression = round(track_volume * expression_volume / 127)
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
@@ -846,6 +953,11 @@ def decode_track(
         combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
         combined = max(0, min(127, combined))
         return round(127 * (combined / 127) ** volume_gamma)
+
+    def note_velocity() -> int:
+        if fixed_expression or dtrack is not None:
+            return fixed_velocity()
+        return NOTE_VELOCITY
 
     def emit_pitch(at: int, frame_update: bool = False) -> None:
         nonlocal midi_wheel, midi_base_wheel, vibrato_frames_since_emit
@@ -924,6 +1036,37 @@ def decode_track(
             emit_pitch(at)
             emit_modulation(at)
 
+    def select_program(bank: int, program: int, at: int) -> None:
+        nonlocal instrument_transpose, program_transpose, dtrack
+        was_dtrack = dtrack is not None
+        program_transpose = (program_transposes or {}).get((bank, program), 0)
+        dtrack = (program_dtracks or {}).get((bank, program))
+        if sample_unity_keys is not None:
+            unity_key = sample_unity_keys.get((bank, program))
+            instrument_transpose = (
+                unity_key_reference - unity_key
+                if unity_key is not None and unity_key_reference is not None
+                else 0
+            )
+        if dtrack is None:
+            bank_msb = 124
+            bank_lsb = max(0, min(127, bank + bank_lsb_offset))
+            output_program = program
+            if was_dtrack:
+                emit_expression(at)
+        else:
+            bank_msb = 125
+            bank_lsb = 0
+            output_program = dtrack.target_program
+            track.add(at, 0, bytes((0xB0 | channel, 7, 127)))
+            track.add(at, 0, bytes((0xB0 | channel, 11, 127)))
+        track.add(at, 1, bytes((0xB0 | channel, 0, bank_msb)))
+        track.add(at, 1, bytes((0xB0 | channel, 32, bank_lsb)))
+        if all_sound_off:
+            track.add(at, 1, bytes((0xB0 | channel, 120, 0)))
+        track.add(at, 2, bytes((0xC0 | channel, output_program)))
+        select_program_modulation(bank, program, at)
+
     def note_on(at: int, key: int, glide_from_key: int | None = None) -> None:
         nonlocal midi_note_key, portamento_offset, portamento_target
         if 0 <= key <= 127:
@@ -931,7 +1074,7 @@ def decode_track(
             portamento_offset = float(glide_from_key - key) if glide_from_key is not None else 0.0
             portamento_target = 0.0
             emit_pitch(at)
-            velocity = fixed_velocity() if fixed_expression else NOTE_VELOCITY
+            velocity = note_velocity()
             track.add(at, 2, bytes((0x90 | channel, key, velocity)))
             track.note_count += 1
 
@@ -944,7 +1087,7 @@ def decode_track(
             if key == midi_note_key or not 0 <= key <= 127:
                 return
             track.add(at, 0, bytes((0x80 | channel, midi_note_key, 0)))
-            velocity = fixed_velocity() if fixed_expression else NOTE_VELOCITY
+            velocity = note_velocity()
             track.add(at, 2, bytes((0x90 | channel, key, velocity)))
             midi_note_key = key
             portamento_offset = 0.0
@@ -1029,6 +1172,8 @@ def decode_track(
                     + instrument_transpose
                     + program_transpose
                 )
+                if dtrack is not None:
+                    key = dtrack.note
                 duration = (delta * note_duration) >> 8
                 is_tied = bool(note_state & 0x40)
                 if is_tied:
@@ -1080,20 +1225,7 @@ def decode_track(
                 emit_expression(tick)
             elif status == 0x08:
                 bank, program = value >> 7, value & 0x7F
-                program_transpose = (program_transposes or {}).get((bank, program), 0)
-                if sample_unity_keys is not None:
-                    unity_key = sample_unity_keys.get((bank, program))
-                    instrument_transpose = (
-                        unity_key_reference - unity_key
-                        if unity_key is not None and unity_key_reference is not None
-                        else 0
-                    )
-                track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
-                if all_sound_off:
-                    track.add(tick, 1, bytes((0xB0 | channel, 120, 0)))
-                track.add(tick, 2, bytes((0xC0 | channel, program)))
-                select_program_modulation(bank, program, tick)
+                select_program(bank, program, tick)
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
@@ -1184,20 +1316,7 @@ def decode_track(
                 emit_modulation(tick)
             elif status == 0x1F:
                 bank, program = 2 + (value >> 7), value & 0x7F
-                program_transpose = (program_transposes or {}).get((bank, program), 0)
-                if sample_unity_keys is not None:
-                    unity_key = sample_unity_keys.get((bank, program))
-                    instrument_transpose = (
-                        unity_key_reference - unity_key
-                        if unity_key is not None and unity_key_reference is not None
-                        else 0
-                    )
-                track.add(tick, 1, bytes((0xB0 | channel, 0, 124)))
-                track.add(tick, 1, bytes((0xB0 | channel, 32, max(0, min(127, bank + bank_lsb_offset)))))
-                if all_sound_off:
-                    track.add(tick, 1, bytes((0xB0 | channel, 120, 0)))
-                track.add(tick, 2, bytes((0xC0 | channel, program)))
-                select_program_modulation(bank, program, tick)
+                select_program(bank, program, tick)
         else:
             raise ValueError(f"unknown command 0x{status:02x} at 0x{command_offset:x}")
     else:
@@ -1493,6 +1612,10 @@ def convert_game(
             song_tracks: list[Track] = []
             song_tempo_events: list[tuple[int, int]] = []
             for slot, track_start in track_specs:
+                program_transposes, program_dtracks = metadata.program_rules_for_track(
+                    code,
+                    slot,
+                )
                 track, tempos = decode_track(
                     data,
                     track_start,
@@ -1503,7 +1626,7 @@ def convert_game(
                     expression_offset,
                     bank_lsb_offset,
                     expression_boost_percent,
-                    metadata.program_transposes,
+                    program_transposes,
                     metadata.program_modulation_enabled,
                     metadata.program_modulation_advance_ms,
                     pan_edge_volume,
@@ -1521,6 +1644,7 @@ def convert_game(
                         else None
                     ),
                     volume_gamma=volume_gamma,
+                    program_dtracks=program_dtracks,
                 )
                 song_tracks.append(track)
                 song_tempo_events.extend(tempos)
