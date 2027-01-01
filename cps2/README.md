@@ -32,16 +32,8 @@ python .\cps2\convert_to_midi.py .\cps2\games\xmcota.xml --output-dir .\exports\
 python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --unity-key-reference 60
 ```
 
-CC11（Expression）に固定の加算値を設定する場合は、`--expression-offset`
-またはエイリアスの`--cc11-offset`を指定します。値は符号付きのMIDI値で、
-最終的なCC11値は0～127へクランプします。
-
-```powershell
-python .\cps2\convert_to_midi.py .\cps2\games\ssf2t.xml --expression-offset 10
-```
-
 CC11を相対的に増やすには`--cc11-boost-percent`を指定します。例えば`20`なら
-Expression合成値を1.2倍し、その後に`--cc11-offset`の加算値を適用します。
+Expression合成値を1.2倍します。
 結果は0～127へクランプされます。既定値は`0`（変更なし）です。
 
 ```powershell
@@ -81,9 +73,9 @@ Bank MSBは124のままです。
 
 一致するバンクとプログラムのプログラムチェンジ以降の音符だけに適用されます。
 指定値を加算した結果がMIDIノート番号の範囲（0～127）外になる音符は出力されません。
-曲内の特定トラックだけに適用する場合は、同じ`<transpose>`を
-`<title><track>`の中に指定できます。ドラム音色への変換は、対象トラック内に
-`<dtrack>`を指定します。`bank`と`prg`は変換元の音色、`note`は鳴らすノート番号、
+曲やトラックだけに適用する場合も同じ`<transpose>`を指定できます。
+ドラム音色への変換には
+`<drum-map>`を指定します。`bank`と`prg`は変換元の音色、`note`は鳴らすノート番号、
 `to`は変換先のProgramです。`note`と`to`は0～127で、変換時はMSB 125・LSB 0と
 `to`で指定したProgramを出力します。CC7とCC11は127に固定し、音量変化はノートの
 ベロシティに反映します。
@@ -92,7 +84,7 @@ Bank MSBは124のままです。
 <title code="0x19">
     Credits Roll
     <track no="1">
-        <dtrack prg="90" bank="1" note="0" to="0" />
+        <drum-map prg="90" bank="1" note="0" to="0" />
     </track>
 </title>
 ```
@@ -120,7 +112,7 @@ ROMコマンドの`0x0A`（グローバル移調）は、その時刻以降の�
 既存の`<transpose>`に`modulation="false"`を併記する形式も同じ設定として扱います。
 
 グローバルな既定値は、`bank`と`prg`を省略した`<modulation>`で指定できます。
-未設定のすべての音色へ適用され、個別設定が優先されます。
+未設定のすべての音色へ適用され、同じ階層の個別設定が優先されます。
 
 ```xml
 <midi>
@@ -171,22 +163,32 @@ MIDIチャンネルにはMono Onモードを設定します。省略時または
 <title code="0x07" time="2:04">Savage Land (Wolverine)</title>
 ```
 
-曲ごとの特定トラックだけ、ExpressionまたはAll Sound Offの出力方法を変更できます。
-`<track no="5">`はトラック番号を指定し、`no`を省略すると曲内の全16トラックが対象です。
-トラック番号は1始まりです。
+`<transpose>`、`<modulation>`、`<pitch-bend>`、`<expression>`、
+`<program-change-all-sound-off>`、`<drum-map>`は、いずれも`<midi>`（全曲）、
+`<title>`（その曲）、`<title><track>`（そのトラック）に指定できます。
+`<track no="5">`は1始まりのトラック番号を指定し、`no`を省略すると
+曲内の全16トラックが対象です。設定項目ごとに、
+番号指定の`<track>`、`no`省略の`<track>`、`<title>`、`<midi>`の順に優先します。
+`transpose`と`drum-map`は同じ`bank`・`prg`に対して上書きします。
+`modulation`と`pitch-bend`では、同じ階層の音色別指定が全音色向け指定より
+優先されますが、異なる階層では階層の優先順位が先です。
+例えば曲の全音色向け指定は`<midi>`の音色別指定より優先されます。
+`value`と`advance-time`は別々の設定項目として継承します。
+同じ階層・同じ対象に同じ設定項目を重複指定するとエラーになります。
+`fixed="false"`や`value="false"`で上位階層の設定を解除できます。
+旧名称の`<dtrack>`と`<all-sound-off>`は使用できません。それぞれ
+`<drum-map>`と`<program-change-all-sound-off>`に変更してください。
 
 ```xml
 <title code="0x06" monomode="true">
     Here Comes A New Charenger!
-    <track>
-        <expression fixed="true" />
-    </track>
+    <expression fixed="true" />
 </title>
 
 <title code="0x07" time="2:04">
     Savage Land (Wolverine)
     <track no="6">
-        <all-sound-off value="true" />
+        <program-change-all-sound-off value="true" />
     </track>
 </title>
 ```
@@ -194,7 +196,7 @@ MIDIチャンネルにはMono Onモードを設定します。省略時または
 `<expression fixed="true" />`では、対象トラックのCC11を曲全体で127に固定します。
 トラック音量、トレモロ、パン位置に由来する音量はノートオンのベロシティへ反映します。
 これによりCC11のイベント数を増やさず、音量はベロシティで制御できます。
-`<all-sound-off value="true" />`では、対象トラックでプログラムチェンジを発行する前に
+`<program-change-all-sound-off value="true" />`では、対象トラックでプログラムチェンジを発行する前に
 MIDI CC120（All Sound Off）を出力します。
 
 `time="M:SS"`を指定すると、MIDIの再生時間を指定時間にします。

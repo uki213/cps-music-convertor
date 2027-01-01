@@ -5,6 +5,101 @@ from tempfile import TemporaryDirectory
 from cps2 import convert_to_midi
 
 
+class ScopedMidiRulesTests(unittest.TestCase):
+    def test_scoped_rules_override_by_scope_and_setting(self) -> None:
+        source = (Path(__file__).parent / "games" / "xmcota.xml").read_text(encoding="utf-8")
+        source = source.replace(
+            "<midi>",
+            '<midi><expression fixed="true"/><program-change-all-sound-off value="true"/>'
+            '<drum-map bank="0" prg="24" note="3" to="4"/>'
+            '<modulation bank="0" prg="24" value="false" advance-time="12"/>',
+            1,
+        ).replace(
+            '<title code="0x1a">QSound Logo</title>',
+            '<title code="0x1a">QSound Logo'
+            '<transpose bank="0" prg="25" value="5"/>'
+            '<modulation value="true"/>'
+            '<pitch-bend advance-time="40"/>'
+            '<track><expression fixed="false"/><drum-map bank="0" prg="24" note="5" to="6"/></track>'
+            '<track no="1"><expression fixed="true"/><program-change-all-sound-off value="false"/>'
+            '<transpose bank="0" prg="25" value="7"/>'
+            '<drum-map bank="0" prg="24" note="8" to="9"/>'
+            '<modulation bank="0" prg="24" value="false"/>'
+            '<pitch-bend bank="0" prg="24" advance-time="20"/></track>'
+            '</title>',
+            1,
+        )
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "game.xml"
+            path.write_text(source, encoding="utf-8")
+            metadata = convert_to_midi.read_game_metadata(path)
+
+        first = metadata.rules_for_track(0x1A, 0)
+        other = metadata.rules_for_track(0x1A, 1)
+        unrelated = metadata.rules_for_track(0x1C, 0)
+        self.assertEqual(first.transposes[(0, 25)], 7)
+        self.assertEqual(other.transposes[(0, 25)], 5)
+        self.assertEqual(unrelated.transposes[(0, 25)], -12)
+        self.assertEqual(first.dtracks[(0, 24)], convert_to_midi.DTrackMapping(8, 9))
+        self.assertEqual(other.dtracks[(0, 24)], convert_to_midi.DTrackMapping(5, 6))
+        self.assertEqual(unrelated.dtracks[(0, 24)], convert_to_midi.DTrackMapping(3, 4))
+        self.assertTrue(first.fixed_expression)
+        self.assertFalse(other.fixed_expression)
+        self.assertFalse(first.all_sound_off)
+        self.assertTrue(other.all_sound_off)
+        self.assertEqual(first.modulation, {None: True, (0, 24): False})
+        self.assertEqual(other.modulation, {None: True})
+        self.assertEqual(first.modulation_advance[(0, 24)], 12)
+        self.assertEqual(first.pitch_bend_advance, {None: 40, (0, 24): 20})
+
+    def test_global_modulation_false_uses_pitch_vibrato(self) -> None:
+        track, _ = convert_to_midi.decode_track(
+            bytes((0x08, 24, 0x1B, 30, 0x04, 5, 0xE1, 0x17)),
+            0, 0, "test", global_modulation_enabled=False,
+        )
+        self.assertTrue(any(message[0] == 0xE0 for _, _, message in track.events))
+        self.assertFalse(any(message[0] == 0xB0 and message[1] == 1 and message[2]
+                             for _, _, message in track.events))
+
+    def test_duplicate_rules_in_same_scope_are_rejected(self) -> None:
+        source = (Path(__file__).parent / "games" / "xmcota.xml").read_text(encoding="utf-8")
+        source = source.replace(
+            '<title code="0x1a">QSound Logo</title>',
+            '<title code="0x1a">QSound Logo'
+            '<track no="1"><modulation value="true"/></track>'
+            '<track no="1"><modulation value="false"/></track></title>',
+            1,
+        )
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "game.xml"
+            path.write_text(source, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate MIDI modulation"):
+                convert_to_midi.read_game_metadata(path)
+
+    def test_old_element_names_are_rejected_in_all_scopes(self) -> None:
+        source = (Path(__file__).parent / "games" / "xmcota.xml").read_text(encoding="utf-8")
+        for old, new in (
+            ("dtrack", "drum-map"),
+            ("all-sound-off", "program-change-all-sound-off"),
+        ):
+            for scope in ("midi", "title", "track"):
+                with self.subTest(old=old, scope=scope), TemporaryDirectory() as temp_dir:
+                    old_element = f"<{old} />"
+                    if scope == "midi":
+                        xml = source.replace("<midi>", f"<midi>{old_element}", 1)
+                    else:
+                        content = old_element if scope == "title" else f"<track>{old_element}</track>"
+                        xml = source.replace(
+                            '<title code="0x1a">QSound Logo</title>',
+                            f'<title code="0x1a">QSound Logo{content}</title>',
+                            1,
+                        )
+                    path = Path(temp_dir) / "game.xml"
+                    path.write_text(xml, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"use <{new}>"):
+                        convert_to_midi.read_game_metadata(path)
+
+
 class TitleMonomodeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.xml_path = Path(__file__).parent / "games" / "xmcota.xml"
@@ -15,11 +110,13 @@ class TitleMonomodeTests(unittest.TestCase):
 
     def test_fixed_expression_track_is_parsed_per_title(self) -> None:
         self.assertEqual(
-            self.metadata.fixed_expression_tracks,
             {
-                0x03: frozenset({4, 8}),
-                0x06: frozenset(range(16)),
+                (code, slot)
+                for code in self.metadata.titles
+                for slot in range(16)
+                if self.metadata.rules_for_track(code, slot).fixed_expression
             },
+            {(0x03, 4), (0x03, 8)} | {(0x06, slot) for slot in range(16)},
         )
 
     def test_all_sound_off_track_is_parsed_per_title(self) -> None:
@@ -236,8 +333,8 @@ class MidiDtrackTests(unittest.TestCase):
 
     def test_dtrack_note_and_target_program_ranges_are_validated(self) -> None:
         for invalid_attribute, value, message in (
-            ("note", "128", "dtrack note"),
-            ("to", "128", "dtrack 'to' program"),
+            ("note", "128", "drum-map note"),
+            ("to", "128", "drum-map 'to' program"),
         ):
             with self.subTest(attribute=invalid_attribute), TemporaryDirectory() as temp_dir:
                 invalid_xml = Path(temp_dir) / "xmcota.xml"
@@ -258,14 +355,14 @@ class MidiDtrackTests(unittest.TestCase):
             invalid_xml = Path(temp_dir) / "xmcota.xml"
             invalid_xml.write_text(
                 self.xml_path.read_text(encoding="utf-8").replace(
-                    '<dtrack prg="90" bank="1" note="0" to="0" />',
+                    '<drum-map prg="90" bank="1" note="0" to="0" />',
                     '<transpose prg="90" bank="1" value="0" dtruck="0" />',
                     1,
                 ),
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(ValueError, "use a <dtrack> element"):
+            with self.assertRaisesRegex(ValueError, "use a <drum-map> element"):
                 convert_to_midi.read_game_metadata(invalid_xml)
 
 

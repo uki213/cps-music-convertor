@@ -33,10 +33,10 @@
         <title code="0x07" time="2:04">
             Savage Land (Wolverine)
             <track no="6">
-                <all-sound-off value="true" />
+                <program-change-all-sound-off value="true" />
             </track>
             <track no="12">
-                <all-sound-off value="true" />
+                <program-change-all-sound-off value="true" />
             </track>
         </title>
         <title code="0x08" time="2:30">Moon Night (Psylocke)</title>
@@ -47,16 +47,14 @@
         <title code="0x05">Winner</title>
         <title code="0x06" monomode="true" time="0:10">
         Here Comes A New Charenger!
-            <track>
-                <expression fixed="true" />
-            </track>
+            <expression fixed="true" />
             <track no="16">
-                <dtrack prg="78" bank="0" note="9" to="0" />
-                <dtrack prg="79" bank="0" note="10" to="0" />
+                <drum-map prg="78" bank="0" note="9" to="0" />
+                <drum-map prg="79" bank="0" note="10" to="0" />
             </track>
             <track no="12">
-                <dtrack prg="78" bank="0" note="9" to="1" />
-                <dtrack prg="79" bank="0" note="10" to="1" />
+                <drum-map prg="78" bank="0" note="9" to="1" />
+                <drum-map prg="79" bank="0" note="10" to="1" />
             </track>
         </title>
         <title code="0x0d" time="1:24">Mojo World (Spiral)</title>
@@ -75,28 +73,28 @@
         <title code="0x19" time="1:03">
             Credits Roll
             <track no="1">
-                <dtrack prg="90" bank="1" note="0" to="0" />
-                <dtrack prg="9" bank="1" note="1" to="0" />
-                <dtrack prg="120" bank="0" note="2" to="0" />
-                <dtrack prg="25" bank="1" note="3" to="0" />
-                <dtrack prg="0" bank="1" note="4" to="0" />
-                <dtrack prg="2" bank="1" note="5" to="0" />
-                <dtrack prg="119" bank="0" note="6" to="0" />
+                <drum-map prg="90" bank="1" note="0" to="0" />
+                <drum-map prg="9" bank="1" note="1" to="0" />
+                <drum-map prg="120" bank="0" note="2" to="0" />
+                <drum-map prg="25" bank="1" note="3" to="0" />
+                <drum-map prg="0" bank="1" note="4" to="0" />
+                <drum-map prg="2" bank="1" note="5" to="0" />
+                <drum-map prg="119" bank="0" note="6" to="0" />
             </track>
             <track no="2">
-                <dtrack prg="90" bank="1" note="0" to="2" />
-                <dtrack prg="10" bank="1" note="8" to="2" />
-                <dtrack prg="119" bank="0" note="6" to="2" />
-                <dtrack prg="110" bank="0" note="7" to="2" />
+                <drum-map prg="90" bank="1" note="0" to="2" />
+                <drum-map prg="10" bank="1" note="8" to="2" />
+                <drum-map prg="119" bank="0" note="6" to="2" />
+                <drum-map prg="110" bank="0" note="7" to="2" />
             </track>
             <track no="14">
-                <dtrack prg="90" bank="1" note="0" to="1" />
-                <dtrack prg="9" bank="1" note="1" to="1" />
-                <dtrack prg="120" bank="0" note="2" to="1" />
-                <dtrack prg="25" bank="1" note="3" to="1" />
-                <dtrack prg="0" bank="1" note="4" to="1" />
-                <dtrack prg="2" bank="1" note="5" to="1" />
-                <dtrack prg="119" bank="0" note="6" to="1" />
+                <drum-map prg="90" bank="1" note="0" to="1" />
+                <drum-map prg="9" bank="1" note="1" to="1" />
+                <drum-map prg="120" bank="0" note="2" to="1" />
+                <drum-map prg="25" bank="1" note="3" to="1" />
+                <drum-map prg="0" bank="1" note="4" to="1" />
+                <drum-map prg="2" bank="1" note="5" to="1" />
+                <drum-map prg="119" bank="0" note="6" to="1" />
             </track>
         </title>
         <title code="0x03" time="0:41">

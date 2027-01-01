@@ -109,6 +109,17 @@ class DTrackMapping:
     target_program: int
 
 
+@dataclass
+class MidiRules:
+    transposes: dict[tuple[int, int], int] = field(default_factory=dict)
+    dtracks: dict[tuple[int, int], DTrackMapping] = field(default_factory=dict)
+    fixed_expression: bool | None = None
+    all_sound_off: bool | None = None
+    modulation: dict[tuple[int, int] | None, bool] = field(default_factory=dict)
+    modulation_advance: dict[tuple[int, int] | None, int] = field(default_factory=dict)
+    pitch_bend_advance: dict[tuple[int, int] | None, int] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class GameMetadata:
     archive: str
@@ -136,6 +147,33 @@ class GameMetadata:
     instrument_table_format: str
     sample_table_offset: int | None
     sample_table_length: int | None
+    midi_rules: MidiRules
+    title_rules: dict[int, MidiRules]
+    track_rules: dict[tuple[int, int | None], MidiRules]
+
+    def rules_for_track(self, song_code: int, track_slot: int) -> MidiRules:
+        result = MidiRules()
+        for rules in (
+            self.midi_rules,
+            self.title_rules.get(song_code),
+            self.track_rules.get((song_code, None)),
+            self.track_rules.get((song_code, track_slot)),
+        ):
+            if rules is None:
+                continue
+            result.transposes.update(rules.transposes)
+            result.dtracks.update(rules.dtracks)
+            if rules.fixed_expression is not None:
+                result.fixed_expression = rules.fixed_expression
+            if rules.all_sound_off is not None:
+                result.all_sound_off = rules.all_sound_off
+            for name in ("modulation", "modulation_advance", "pitch_bend_advance"):
+                destination = getattr(result, name)
+                source = getattr(rules, name)
+                if None in source:
+                    destination.clear()
+                destination.update(source)
+        return result
 
     def program_rules_for_track(
         self,
@@ -145,12 +183,8 @@ class GameMetadata:
         dict[tuple[int, int], int],
         dict[tuple[int, int], DTrackMapping],
     ]:
-        key = (song_code, track_slot)
-        transposes = dict(self.program_transposes)
-        track_transposes = self.track_program_transposes.get(key, {})
-        transposes.update(track_transposes)
-        dtracks = dict(self.track_program_dtracks.get(key, {}))
-        return transposes, dtracks
+        rules = self.rules_for_track(song_code, track_slot)
+        return rules.transposes, rules.dtracks
 
 
 @dataclass(frozen=True)
@@ -162,10 +196,101 @@ class QSoundSample:
     unity_key: int
 
 
+def parse_midi_rules(elements: list[ET.Element], xml_path: Path) -> MidiRules:
+    rules = MidiRules()
+
+    def key_for(element: ET.Element, optional: bool = False) -> tuple[int, int] | None:
+        bank, program = element.get("bank"), element.get("prg")
+        if bank is None and program is None and optional:
+            return None
+        try:
+            key = (int(bank or "", 0), int(program or "", 0))
+        except ValueError as error:
+            raise ValueError(f"invalid MIDI {element.tag} bank or prg in {xml_path}") from error
+        if not 0 <= key[0] <= 3 or not 0 <= key[1] <= 127:
+            raise ValueError(f"MIDI {element.tag} bank or prg is out of range in {xml_path}")
+        return key
+
+    def add(mapping: dict, key: object, value: object, name: str) -> None:
+        if key in mapping:
+            raise ValueError(f"duplicate MIDI {name} in {xml_path}")
+        mapping[key] = value
+
+    def boolean(value: str | None, name: str) -> bool:
+        normalized = (value or "").strip().lower()
+        if normalized not in ("true", "false"):
+            raise ValueError(f"invalid {name} value {value!r} in {xml_path}")
+        return normalized == "true"
+
+    def number(element: ET.Element, name: str, minimum: int, maximum: int) -> int:
+        value = element.get(name)
+        try:
+            parsed = int(value or "", 0)
+        except ValueError as error:
+            raise ValueError(f"invalid MIDI {element.tag} {name} in {xml_path}") from error
+        if not minimum <= parsed <= maximum:
+            raise ValueError(f"MIDI {element.tag} {name} is out of range in {xml_path}")
+        return parsed
+
+    def advance_time(element: ET.Element) -> int:
+        value = element.get("advance-time")
+        try:
+            parsed = int(value or "", 10)
+        except ValueError as error:
+            raise ValueError(f"invalid MIDI {element.tag} advance-time in {xml_path}") from error
+        if parsed <= 0:
+            raise ValueError(f"MIDI {element.tag} advance-time must be positive in {xml_path}")
+        return parsed
+
+    for parent in elements:
+        for element in parent:
+            tag = element.tag
+            if tag == "transpose":
+                key = key_for(element)
+                assert key is not None
+                if element.get("dtruck") is not None:
+                    raise ValueError(f"'dtruck' is no longer supported in {xml_path}; use a <drum-map> element")
+                add(rules.transposes, key, number(element, "value", -127, 127), tag)
+                if element.get("modulation") is not None:
+                    add(rules.modulation, key, boolean(element.get("modulation"), tag), tag)
+                    if element.get("advance-time") is not None:
+                        add(rules.modulation_advance, key, advance_time(element), tag)
+            elif tag == "drum-map":
+                key = key_for(element)
+                assert key is not None
+                mapping = DTrackMapping(number(element, "note", 0, 127), number(element, "to", 0, 127))
+                add(rules.dtracks, key, mapping, tag)
+            elif tag in ("expression", "program-change-all-sound-off"):
+                attribute = "fixed_expression" if tag == "expression" else "all_sound_off"
+                if getattr(rules, attribute) is not None:
+                    raise ValueError(f"duplicate MIDI {tag} in {xml_path}")
+                setattr(rules, attribute, boolean(element.get("fixed" if tag == "expression" else "value"), tag))
+            elif tag in ("modulation", "pitch-bend"):
+                key = key_for(element, optional=True)
+                value = element.get("value")
+                advance = element.get("advance-time")
+                if tag == "modulation" and value is not None:
+                    add(rules.modulation, key, boolean(value, tag), tag)
+                if advance is not None:
+                    target = rules.modulation_advance if tag == "modulation" else rules.pitch_bend_advance
+                    add(target, key, advance_time(element), tag)
+                if advance is None and (tag == "pitch-bend" or value is None):
+                    raise ValueError(f"empty MIDI {tag} entry in {xml_path}")
+    return rules
+
+
 def read_game_metadata(xml_path: Path) -> GameMetadata:
     root = ET.parse(xml_path).getroot()
     if root.tag != "game":
         raise ValueError(f"expected a <game> root in {xml_path}")
+    for old_name, new_name in (
+        ("dtrack", "drum-map"),
+        ("all-sound-off", "program-change-all-sound-off"),
+    ):
+        if next(root.iter(old_name), None) is not None:
+            raise ValueError(
+                f"<{old_name}> is no longer supported in {xml_path}; use <{new_name}>"
+            )
     driver = root.find("driver")
     if driver is None or driver.get("type", "").lower() != "cps2":
         raise ValueError(f"{xml_path} does not describe a CPS-2 game")
@@ -298,12 +423,12 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                     )
                 if fixed_value == "true":
                     fixed_tracks.update(track_slots)
-            all_sound_off_element = track_element.find("all-sound-off")
+            all_sound_off_element = track_element.find("program-change-all-sound-off")
             if all_sound_off_element is not None:
                 all_sound_off_value = all_sound_off_element.get("value", "").strip().lower()
                 if all_sound_off_value not in ("true", "false"):
                     raise ValueError(
-                        f"invalid all-sound-off value {all_sound_off_value!r} for "
+                        f"invalid program-change-all-sound-off value {all_sound_off_value!r} for "
                         f"track {track_text!r} in song code {code_text!r}"
                     )
                 if all_sound_off_value == "true":
@@ -330,19 +455,14 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                 if transpose_element.get("dtruck") is not None:
                     raise ValueError(
                         f"'dtruck' is no longer supported for track {track_text!r} "
-                        f"in song code {code_text!r}; use a <dtrack> element"
+                        f"in song code {code_text!r}; use a <drum-map> element"
                     )
                 key = (bank, program)
                 for track_slot in track_slots:
                     track_key = (code, track_slot)
                     transpose_rules = track_program_transposes.setdefault(track_key, {})
-                    if key in transpose_rules:
-                        raise ValueError(
-                            f"duplicate MIDI transpose for bank {bank}, prg {program}, "
-                            f"track {track_text!r} in song code {code_text!r}"
-                        )
                     transpose_rules[key] = transpose
-            for dtrack_element in track_element.findall("dtrack"):
+            for dtrack_element in track_element.findall("drum-map"):
                 try:
                     bank = int(dtrack_element.get("bank", ""), 0)
                     program = int(dtrack_element.get("prg", ""), 0)
@@ -350,33 +470,28 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                     target_program = int(dtrack_element.get("to", ""), 0)
                 except ValueError as error:
                     raise ValueError(
-                        f"invalid MIDI dtrack entry for track {track_text!r} "
+                        f"invalid MIDI drum-map entry for track {track_text!r} "
                         f"in song code {code_text!r}"
                     ) from error
                 if not 0 <= bank <= 3 or not 0 <= program <= 127:
                     raise ValueError(
-                        f"MIDI dtrack bank or prg is out of range for track "
+                        f"MIDI drum-map bank or prg is out of range for track "
                         f"{track_text!r} in song code {code_text!r}"
                     )
                 if not 0 <= note <= 127:
                     raise ValueError(
-                        f"MIDI dtrack note is out of range for track "
+                        f"MIDI drum-map note is out of range for track "
                         f"{track_text!r} in song code {code_text!r}"
                     )
                 if not 0 <= target_program <= 127:
                     raise ValueError(
-                        f"MIDI dtrack 'to' program is out of range for track "
+                        f"MIDI drum-map 'to' program is out of range for track "
                         f"{track_text!r} in song code {code_text!r}"
                     )
                 key = (bank, program)
                 for track_slot in track_slots:
                     track_key = (code, track_slot)
                     dtrack_rules = track_program_dtracks.setdefault(track_key, {})
-                    if key in dtrack_rules:
-                        raise ValueError(
-                            f"duplicate MIDI dtrack for bank {bank}, prg {program}, "
-                            f"track {track_text!r} in song code {code_text!r}"
-                        )
                     dtrack_rules[key] = DTrackMapping(note, target_program)
         if fixed_tracks:
             fixed_expression_tracks[code] = frozenset(fixed_tracks)
@@ -400,7 +515,7 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
                 raise ValueError(f"MIDI transpose bank, prg, or value is out of range in {xml_path}")
             if transpose_element.get("dtruck") is not None:
                 raise ValueError(
-                    f"'dtruck' is no longer supported in {xml_path}; use a <dtrack> element"
+                    f"'dtruck' is no longer supported in {xml_path}; use a <drum-map> element"
                 )
             key = (bank, program)
             if key in program_transposes:
@@ -525,6 +640,21 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         for pitch_bend_element in midi_element.findall("pitch-bend"):
             add_pitch_bend_rule(pitch_bend_element)
 
+    midi_rules = parse_midi_rules([midi_element] if midi_element is not None else [], xml_path)
+    title_rules: dict[int, MidiRules] = {}
+    track_elements: dict[tuple[int, int | None], list[ET.Element]] = {}
+    for title in titles_element.findall("title"):
+        code = int(title.get("code", ""), 0)
+        title_rules[code] = parse_midi_rules([title], xml_path)
+        for track_element in title.findall("track"):
+            track_no = track_element.get("no")
+            slot = int(track_no, 0) - 1 if track_no is not None else None
+            track_elements.setdefault((code, slot), []).append(track_element)
+    track_rules = {
+        key: parse_midi_rules(elements, xml_path)
+        for key, elements in track_elements.items()
+    }
+
     return GameMetadata(
         archive=archive,
         name=root.findtext("name", "").strip(),
@@ -549,6 +679,9 @@ def read_game_metadata(xml_path: Path) -> GameMetadata:
         instrument_table_format=instrument_table_format,
         sample_table_offset=table_values["sample_table_offset"],
         sample_table_length=sample_table_length,
+        midi_rules=midi_rules,
+        title_rules=title_rules,
+        track_rules=track_rules,
     )
 
 
@@ -836,7 +969,6 @@ def decode_track(
     name: str,
     sample_unity_keys: dict[tuple[int, int], int] | None = None,
     unity_key_reference: int | None = None,
-    expression_offset: int = 0,
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
     program_transposes: dict[tuple[int, int], int] | None = None,
@@ -915,7 +1047,6 @@ def decode_track(
         track.add(0, 0, bytes((0xB0 | channel, 11, 127)))
     else:
         initial_expression = round(127 * (100 + expression_boost_percent) / 100)
-        initial_expression += expression_offset
         initial_expression = round(
             initial_expression * pan_volume_multiplier(pan, pan_edge_volume)
         )
@@ -940,7 +1071,6 @@ def decode_track(
             return
         base_expression = round(track_volume * expression_volume / 127)
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
-        combined += expression_offset
         combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
         combined = max(0, min(127, combined))
         combined = round(127 * (combined / 127) ** volume_gamma)
@@ -949,7 +1079,6 @@ def decode_track(
     def fixed_velocity() -> int:
         base_expression = round(track_volume * expression_volume / 127)
         combined = round(base_expression * (100 + expression_boost_percent) / 100)
-        combined += expression_offset
         combined = round(combined * pan_volume_multiplier(pan, pan_edge_volume))
         combined = max(0, min(127, combined))
         return round(127 * (combined / 127) ** volume_gamma)
@@ -1002,7 +1131,7 @@ def decode_track(
         nonlocal pitch_bend_frames_since_emit
         use_pitch_vibrato = not (program_modulation_enabled or {}).get(
             (bank, program),
-            not global_modulation_enabled if global_modulation_enabled is not None else True,
+            global_modulation_enabled if global_modulation_enabled is not None else True,
         )
         advance_ms = (program_modulation_advance_ms or {}).get(
             (bank, program),
@@ -1529,7 +1658,6 @@ def convert_game(
     xml_path: Path,
     output_dir: Path | None = None,
     unity_key_reference: int | None = None,
-    expression_offset: int = 0,
     bank_lsb_offset: int = 2,
     expression_boost_percent: int = 0,
     pan_edge_volume: float = 0.8,
@@ -1612,10 +1740,7 @@ def convert_game(
             song_tracks: list[Track] = []
             song_tempo_events: list[tuple[int, int]] = []
             for slot, track_start in track_specs:
-                program_transposes, program_dtracks = metadata.program_rules_for_track(
-                    code,
-                    slot,
-                )
+                rules = metadata.rules_for_track(code, slot)
                 track, tempos = decode_track(
                     data,
                     track_start,
@@ -1623,28 +1748,27 @@ def convert_game(
                     f"Track {slot + 1:02d}",
                     sample_unity_keys,
                     unity_key_reference,
-                    expression_offset,
                     bank_lsb_offset,
                     expression_boost_percent,
-                    program_transposes,
-                    metadata.program_modulation_enabled,
-                    metadata.program_modulation_advance_ms,
+                    rules.transposes,
+                    {key: value for key, value in rules.modulation.items() if key is not None},
+                    {key: value for key, value in rules.modulation_advance.items() if key is not None},
                     pan_edge_volume,
                     global_transpose_timeline,
-                    metadata.global_modulation_enabled,
-                    metadata.global_modulation_advance_ms,
-                    metadata.program_pitch_bend_advance_ms,
-                    metadata.global_pitch_bend_advance_ms,
+                    rules.modulation.get(None),
+                    rules.modulation_advance.get(None),
+                    {key: value for key, value in rules.pitch_bend_advance.items() if key is not None},
+                    rules.pitch_bend_advance.get(None),
                     monomode_ties=code in metadata.monomode_titles,
-                    fixed_expression=slot in metadata.fixed_expression_tracks.get(code, frozenset()),
-                    all_sound_off=slot in metadata.all_sound_off_tracks.get(code, frozenset()),
+                    fixed_expression=rules.fixed_expression is True,
+                    all_sound_off=rules.all_sound_off is True,
                     stop_tick=(
                         stop_tick
                         if slot in forever_loop_slots
                         else None
                     ),
                     volume_gamma=volume_gamma,
-                    program_dtracks=program_dtracks,
+                    program_dtracks=rules.dtracks,
                 )
                 song_tracks.append(track)
                 song_tempo_events.extend(tempos)
@@ -1705,15 +1829,6 @@ if __name__ == "__main__":
         help="enable per-instrument unity-key transposition to this MIDI note",
     )
     parser.add_argument(
-        "--expression-offset",
-        "--cc11-offset",
-        dest="expression_offset",
-        type=int,
-        default=0,
-        metavar="MIDI_VALUE",
-        help="add this signed MIDI value to every CC11 Expression output (clamped to 0-127)",
-    )
-    parser.add_argument(
         "--bank-lsb-offset",
         type=int,
         default=2,
@@ -1725,7 +1840,7 @@ if __name__ == "__main__":
         type=int,
         default=0,
         metavar="PERCENT",
-        help="increase CC11 Expression by this percentage before applying --cc11-offset",
+        help="increase CC11 Expression by this percentage",
     )
     parser.add_argument(
         "--pan-edge-volume",
@@ -1746,7 +1861,6 @@ if __name__ == "__main__":
         arguments.game_xml,
         arguments.output_dir,
         arguments.unity_key_reference,
-        arguments.expression_offset,
         arguments.bank_lsb_offset,
         arguments.cc11_boost_percent,
         arguments.pan_edge_volume,
