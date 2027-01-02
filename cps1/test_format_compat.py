@@ -56,6 +56,12 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         data = bytearray(bytes((0x16, 0x00, 0x00)) + b"\xff" * 16)
         self.assertTrue(c.track_uses_forever_loop(bytes(data), 0, "CPS1_V5.00", 0))
 
+    def test_used_pcm_programs_resolve_to_sample_indices(self):
+        samples = {0: b"\x00", 1: b"\x01", 2: b"\x02", 10: b"\x0a"}
+        pcm_notes = {1: 24, 2: 25, 7: 26, 11: 27}
+        used = c.used_pcm_sample_indices(samples, pcm_notes, {2, 11})
+        self.assertEqual(used, {1, 10})
+
 
 if __name__ == "__main__":
     unittest.main()

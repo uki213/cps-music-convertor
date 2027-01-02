@@ -345,7 +345,11 @@ def decode_pcm_samples(pcm_rom: bytes) -> dict[int, bytes]:
     return samples
 
 
-def write_pcm_wavs(samples: dict[int, bytes], output_dir: Path) -> int:
+def write_pcm_wavs(
+    samples: dict[int, bytes],
+    output_dir: Path,
+    sample_indices: set[int] | None = None,
+) -> int:
     """Write decoded PCM samples as WAV files assigned MIDI notes by index."""
     if not samples:
         return 0
@@ -356,14 +360,32 @@ def write_pcm_wavs(samples: dict[int, bytes], output_dir: Path) -> int:
     if max(notes_by_sample.values()) > 127:
         raise ValueError("too many PCM waveforms to assign each one a MIDI note")
     output_dir.mkdir(parents=True, exist_ok=True)
+    selected = set(notes_by_sample) if sample_indices is None else sample_indices
+    if sample_indices is not None:
+        selected_notes = {
+            notes_by_sample[sample_index]
+            for sample_index in selected
+            if sample_index in notes_by_sample
+        }
+        for old_wav in output_dir.glob("*.wav"):
+            try:
+                old_note = int(old_wav.stem)
+            except ValueError:
+                continue
+            if old_note not in selected_notes:
+                old_wav.unlink()
+    written = 0
     for sample_index, pcm_data in samples.items():
+        if sample_index not in selected:
+            continue
         note = notes_by_sample[sample_index]
         with wave.open(str(output_dir / f"{note:03d}.wav"), "wb") as wav_file:
             wav_file.setnchannels(1)
             wav_file.setsampwidth(2)
             wav_file.setframerate(PCM_SAMPLE_RATE)
             wav_file.writeframes(pcm_data)
-    return len(samples)
+        written += 1
+    return written
 
 
 def build_pcm_notes_by_program(
@@ -409,6 +431,23 @@ def build_pcm_notes_by_program(
         if sample_index in notes_by_sample:
             notes_by_program[program] = notes_by_sample[sample_index]
     return notes_by_program
+
+
+def used_pcm_sample_indices(
+    samples: dict[int, bytes],
+    pcm_notes_by_program: dict[int, int],
+    used_programs: set[int],
+) -> set[int]:
+    """Resolve actually-used PCM programs back to their ROM sample indices."""
+    sample_by_note = {
+        PCM_NOTE_BASE + index: sample_index
+        for index, sample_index in enumerate(sorted(samples))
+    }
+    return {
+        sample_by_note[note]
+        for program in used_programs
+        if (note := pcm_notes_by_program.get(program)) in sample_by_note
+    }
 
 
 def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
@@ -747,6 +786,7 @@ def decode_track(
     stop_tick: int | None = None,
     version: str = "CPS1_V4.25",
     sequence_start: int = 0,
+    used_pcm_programs: set[int] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     channel = track_index % 16
     track = Track(name, channel)
@@ -806,6 +846,8 @@ def decode_track(
                         effective_program = effective_program % 128
                     else:
                         effective_program = sample_program
+                    if used_pcm_programs is not None:
+                        used_pcm_programs.add(effective_program)
                     if effective_program not in pcm_notes_by_program:
                         tick += delta
                         continue
@@ -895,6 +937,8 @@ def decode_track(
             elif status == 0x08:
                 if sample_channel:
                     sample_program = value % 128
+                    if used_pcm_programs is not None:
+                        used_pcm_programs.add(sample_program)
                 else:
                     track.add(tick, 1, bytes((0xC0 | channel, value % 128)))
             elif status == 0x09:
@@ -1202,6 +1246,7 @@ def decode_sequence(
     title: str,
     pcm_notes_by_program: dict[int, int],
     version: str = "CPS1_V4.25",
+    used_pcm_programs: set[int] | None = None,
 ) -> tuple[list[Track], list[tuple[int, int]]]:
     if start >= len(data) or data[start] & 0x80:
         raise ValueError(f"invalid sequence header at 0x{start:x}")
@@ -1257,6 +1302,7 @@ def decode_sequence(
                 track, tempos = decode_track(
                     data, pointer, index, f"Track {index + 1:02d}",
                     pcm_notes_by_program, None, version, start,
+                    used_pcm_programs,
                 )
         except ValueError as exc:
             print(
@@ -1284,6 +1330,7 @@ def decode_sequence(
                     track, _ = decode_track(
                         data, pointer, index, f"Track {index + 1:02d}",
                         pcm_notes_by_program, stop_tick, version, start,
+                        used_pcm_programs,
                     )
             except ValueError as exc:
                 print(
@@ -1424,14 +1471,10 @@ def convert_game(
 
     tables = game.tables_offset
 
-    # PCM sample decoding and WAV extraction are independent of the tables offset.
+    # PCM sample decoding happens after sequence analysis so only samples used
+    # by valid (non-one-shot) sequences are written.
     pcm_rom = load_pcm_rom(game)
     pcm_samples = decode_pcm_samples(pcm_rom)
-    pcm_sample_count = write_pcm_wavs(pcm_samples, wav_dir or WAV_DIR / game.archive)
-    print(
-        f"Extracted {pcm_sample_count} PCM WAV files "
-        f"to {wav_dir or WAV_DIR / game.archive}"
-    )
 
     destination = output_dir or MIDI_DIR / game.archive
     destination.mkdir(parents=True, exist_ok=True)
@@ -1458,6 +1501,7 @@ def convert_game(
 
     # Attempt to decode every title.
     decoded: list[tuple[int, str, list[Track], list[tuple[int, int]]]] = []
+    used_pcm_programs: set[int] = set()
     failure: str | None = None
     for code, title in game.titles.items():
         if code >= table_codes:
@@ -1478,7 +1522,12 @@ def convert_game(
             continue
         try:
             tracks, tempos = decode_sequence(
-                data, sequence_start, title, pcm_notes_by_program, game.version
+                data,
+                sequence_start,
+                title,
+                pcm_notes_by_program,
+                game.version,
+                used_pcm_programs,
             )
         except ValueError as exc:
             failure = f"0x{code:02x} {title}: {exc}"
@@ -1497,6 +1546,22 @@ def convert_game(
     # placeholder entries that do not produce MIDI output.
     if not decoded:
         raise ValueError(f"0x{tables:x} explained no titles")
+
+    used_sample_indices = used_pcm_sample_indices(
+        pcm_samples,
+        pcm_notes_by_program,
+        used_pcm_programs,
+    )
+    pcm_output_dir = wav_dir or WAV_DIR / game.archive
+    pcm_sample_count = write_pcm_wavs(
+        pcm_samples,
+        pcm_output_dir,
+        used_sample_indices,
+    )
+    print(
+        f"Extracted {pcm_sample_count} used PCM WAV files "
+        f"to {pcm_output_dir}"
+    )
 
     print(f"Using CPS-1 tables offset 0x{tables:x} ({len(decoded)} sequences)")
     voice_path = vm5_output or BASE_DIR / "voices" / f"{game.archive}.vm5"
