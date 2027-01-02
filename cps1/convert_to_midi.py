@@ -26,8 +26,11 @@ PCM_NOTE_BASE = 24
 CPS1_FM_INSTRUMENT_SIZE = 40
 VM5_PROGRAM_COUNT = 127
 VM5_ALGORITHM_MAP = (4, 3, 5, 6, 5, 7, 7, 2)
-SMAF_USER_VOICE_BANK_MSB = 0
-SMAF_USER_VOICE_BANK_LSB = 1
+FM_BANK_MSB = 124
+FM_BANK_LSB = 2
+PCM_BANK_MSB = 125
+PCM_BANK_LSB = 0
+PCM_CHANNEL_VOLUME = 127
 DELTA_TABLE = (
     (2, 4, 8, 16, 32, 64, 128),
     (3, 6, 12, 24, 48, 96, 192),
@@ -779,21 +782,28 @@ def make_midi(
         (0, -2, b"\xf0" + variable_length(5) + b"\x7e\x7f\x09\x01\xf7"),
         (0, 0, b"\xff\x03" + bytes((len(track_name),)) + track_name)
     ]
+    def add_bank_select(tick: int, priority: int, channel: int) -> None:
+        msb, lsb = (
+            (PCM_BANK_MSB, PCM_BANK_LSB) if channel == 9
+            else (FM_BANK_MSB, FM_BANK_LSB)
+        )
+        events.append((tick, priority, bytes((0xB0 | channel, 0, msb))))
+        events.append((tick, priority, bytes((0xB0 | channel, 32, lsb))))
+
     fm_channels = sorted({track.channel for track in tracks if track.channel != 9})
     for channel in fm_channels:
-        events.extend(
-            (
-                (0, 0, bytes((0xB0 | channel, 0, SMAF_USER_VOICE_BANK_MSB))),
-                (0, 0, bytes((0xB0 | channel, 32, SMAF_USER_VOICE_BANK_LSB))),
-            )
-        )
+        add_bank_select(0, 0, channel)
     if any(track.channel == 9 for track in tracks):
-        # Drum channel: select the SF2 PCM kit (GM preset 8 / 0-indexed 7).
-        events.append((0, 0, b"\xc9\x07"))
+        add_bank_select(0, 0, 9)
+        events.append((0, 0, b"\xc9\x00"))
+        events.append((0, 0, bytes((0xB9, 7, PCM_CHANNEL_VOLUME))))
     for tick, micros_per_beat in sorted(set(tempo_events)):
         events.append((tick, 1, b"\xff\x51\x03" + micros_per_beat.to_bytes(3, "big")))
     for track in tracks:
-        events.extend(track.events)
+        for tick, priority, payload in track.events:
+            if payload[0] & 0xF0 == 0xC0:
+                add_bank_select(tick, priority, payload[0] & 0x0F)
+            events.append((tick, priority, payload))
     chunk = midi_track(events)
     return b"MThd" + struct.pack(">IHHH", 6, 0, 1, ppqn) + chunk
 
@@ -827,6 +837,7 @@ def decode_track(
     held_note: int | None = None
     sample_channel = track_index >= 8
     sample_program = 0
+    sample_velocity = NOTE_VELOCITY
 
     def emit_bend(at: int, semitones: float) -> None:
         wheel = max(0, min(16383, round(8192 + semitones * (8192 / 18))))
@@ -872,6 +883,9 @@ def decode_track(
                     if effective_program not in pcm_notes_by_program:
                         tick += delta
                         continue
+                    if sample_velocity == 0:
+                        tick += delta
+                        continue
                     key = pcm_notes_by_program[effective_program]
                 else:
                     key = max(
@@ -910,7 +924,8 @@ def decode_track(
                             emit_bend(tick, 0)
                         held_note = None
                         tied_pitch = None
-                        track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+                        velocity = sample_velocity if sample_channel else NOTE_VELOCITY
+                        track.add(tick, 2, bytes((0x90 | channel, key, velocity)))
                         track.note_count += 1
                         note_off(tick + duration, key, 0 if duration else 3)
             tick += delta
@@ -951,10 +966,9 @@ def decode_track(
             elif status == 0x07:
                 if sample_channel:
                     attenuation = (32, 22, 16, 11, 8, 6, 4, 3, 2, 0, 0, 0, 0, 0, 0, 0)
-                    volume = round(127 * attenuation[(8 - value) & 0x0F] / 32)
+                    sample_velocity = round(127 * attenuation[(8 - value) & 0x0F] / 32)
                 else:
-                    volume = value
-                track.add(tick, 1, bytes((0xB0 | channel, 7, max(0, min(127, volume)))))
+                    track.add(tick, 1, bytes((0xB0 | channel, 7, min(127, value))))
             elif status == 0x08:
                 if sample_channel:
                     sample_program = value % 128

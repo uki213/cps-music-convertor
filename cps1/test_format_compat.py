@@ -150,6 +150,89 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(note_ticks, [(0x90, 0), (0x80, 48)])
 
+    def test_bank_selection_precedes_each_program_change(self):
+        fm = c.Track("FM", 0)
+        fm.add(0, 1, b"\xc0\x03")
+        fm.add(0, 2, b"\x90\x3c\x7f")
+        fm.add(48, 1, b"\xc0\x05")
+        fm.add(48, 2, b"\x90\x3e\x7f")
+        default_fm = c.Track("FM default", 1)
+        default_fm.add(0, 2, b"\x91\x40\x7f")
+        pcm = c.Track("PCM", 9)
+        pcm.add(0, 2, b"\x99\x18\x7f")
+        midi = c.make_midi([fm, default_fm, pcm], [])
+        pos = 22
+        tick = 0
+        events = []
+
+        def read_varlen():
+            nonlocal pos
+            value = 0
+            while True:
+                byte = midi[pos]
+                pos += 1
+                value = (value << 7) | (byte & 0x7f)
+                if byte < 0x80:
+                    return value
+
+        while pos < len(midi):
+            tick += read_varlen()
+            status = midi[pos]
+            pos += 1
+            if status in (0xf0, 0xf7):
+                length = read_varlen()
+                pos += length
+            elif status == 0xff:
+                meta_type = midi[pos]
+                pos += 1
+                length = read_varlen()
+                pos += length
+                if meta_type == 0x2f:
+                    break
+            else:
+                size = 1 if status & 0xf0 in (0xc0, 0xd0) else 2
+                events.append((tick, bytes((status,)) + midi[pos:pos + size]))
+                pos += size
+
+        for i, (at, payload) in enumerate(events):
+            if payload[0] & 0xf0 != 0xc0:
+                continue
+            channel = payload[0] & 0x0f
+            msb, lsb = (125, 0) if channel == 9 else (124, 2)
+            self.assertEqual(events[i - 2:i], [
+                (at, bytes((0xb0 | channel, 0, msb))),
+                (at, bytes((0xb0 | channel, 32, lsb))),
+            ])
+        self.assertIn((0, b"\xb1\x00\x7c"), events)
+        self.assertIn((0, b"\xb1\x20\x02"), events)
+        self.assertIn((0, b"\xc9\x00"), events)
+        self.assertEqual([(at, payload) for at, payload in events
+                          if payload[:2] == b"\xb9\x07"], [(0, b"\xb9\x07\x7f")])
+        self.assertIn((48, b"\xc0\x05"), events)
+
+    def test_pcm_volume_is_per_note_and_independent_per_track(self):
+        data = bytearray(0x90)
+        data[0x21:0x23] = (0x40).to_bytes(2, "big")
+        data[0x23:0x25] = (0x60).to_bytes(2, "big")
+        data[0x40:0x4c] = bytes((0x08, 1, 0x07, 8, 0x21, 0x07, 6, 0x21, 0x07, 9, 0x21, 0x17))
+        data[0x60:0x65] = bytes((0x08, 2, 0x07, 4, 0x21))
+        data[0x65] = 0x17
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "PCM", {1: 24, 2: 25})
+        self.assertEqual(len(tracks), 1)
+        pcm = tracks[0]
+        self.assertEqual(
+            sorted((tick, payload[1], payload[2]) for tick, _, payload in pcm.events
+                   if payload[0] == 0x99),
+            [(0, 24, 127), (0, 25, 32), (3, 24, 64)],
+        )
+        self.assertFalse(any(payload[:2] == b"\xb9\x07" for _, _, payload in pcm.events))
+        self.assertEqual(pcm.note_count, 3)
+
+    def test_fm_volume_still_uses_cc7(self):
+        track, _ = c.decode_track(bytes((0x07, 42, 0x21, 0x17)), 0, 0, "FM", {})
+        self.assertIn((0, 1, b"\xb0\x07\x2a"), track.events)
+        self.assertIn((0, 2, b"\x90\x0c\x7f"), track.events)
+
 
 if __name__ == "__main__":
     unittest.main()

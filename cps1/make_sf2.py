@@ -3,13 +3,13 @@
 
 Two voice sets:
 
-* **FM voices** (programs 0-126, user bank 0/1): each instrument from
+* **FM voices** (programs 0-126, SF2 bank 0): each instrument from
   ``voices/<archive>.opm`` is rendered at C4 (MIDI 60) with a YM2151
   synthesis model (MAME-compatible rate clock, sine table, algorithm/
   feedback interconnection).  The rendered waveform becomes an SF2 sample
   rooted at C4; every MIDI key retriggers it pitch-scaled.
 
-* **PCM voices** (GM percussion, bank 0/0, preset 8): every
+* **PCM voices** (SF2 bank 128, presets 0 and 7): every
   ``wav/<archive>/NNN.wav`` (NNN = the MIDI note the decoder emits) is
   registered as a single-key region so drum-channel notes select the
   matching sample directly.
@@ -350,7 +350,7 @@ def write_sf2(
             "<20sHHHIii",
             name[:20].encode("ascii").ljust(20, b"\x00"),
             fm_samples[idx]["number"],  # original MIDI program number
-            0,         # bank 0 (GM MSB=0; the MIDI's CC32=1 is a sub-bank LSB)
+            0,         # SF2 melodic bank
             idx,       # preset bag index (cumulative zone offset, 0-based)
             0, 0, 0,   # library / genre / morph
         )
