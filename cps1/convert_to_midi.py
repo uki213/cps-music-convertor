@@ -503,7 +503,7 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
         sustain_release = instrument[36 + operator]
 
         attenuation = cps1_operator_attenuation(instrument, operator)
-        total_level = min(63, round(attenuation / 2))
+        total_level = min(63, round(attenuation / 4) + 1)
         key_scale = key_attack >> 6
         # A nonzero source rate must not become the stopped MA-5 rate.
         attack = max(1, (key_attack & 0x1F) >> 1) if key_attack & 0x1F else 0
@@ -647,60 +647,6 @@ def write_vm5_library(
         programs.extend(convert_cps1_fm_instrument(instrument, program))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"VOM5" + struct.pack(">I", len(programs)) + programs)
-    return len(instruments)
-
-
-def convert_cps1_instrument_to_mucom(instrument: bytes, program: int, archive: str) -> str:
-    if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
-        raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
-
-    feedback = instrument[5] >> 3 & 0x07
-    algorithm = instrument[5] & 0x07
-    archive_name = re.sub(r"[^A-Za-z0-9_-]", "_", archive.upper())[:8] or "CPS1"
-    lines = [f"  @{program}:{{", f"   {feedback:2d}, {algorithm:2d}"]
-    for operator in range(4):
-        total_level = min(127, cps1_operator_attenuation(instrument, operator))
-
-        dt_multiplier = instrument[20 + operator]
-        key_attack = instrument[24 + operator]
-        am_decay = instrument[28 + operator]
-        dt_sustain = instrument[32 + operator]
-        sustain_release = instrument[36 + operator]
-        parameters = (
-            key_attack & 0x1F,
-            am_decay & 0x1F,
-            dt_sustain & 0x1F,
-            sustain_release & 0x0F,
-            sustain_release >> 4,
-            total_level,
-            key_attack >> 6,
-            dt_multiplier & 0x0F,
-            dt_multiplier >> 4 & 0x07,
-        )
-        values = ", ".join(f"{value:2d}" for value in parameters)
-        suffix = f',"{archive_name} {program:03d}"' if operator == 3 else ""
-        lines.append(f"  {values}{suffix}")
-    lines[-1] += "}"
-    return "\n".join(lines)
-
-
-def write_mucom_library(
-    code_rom: bytes, tables_offset: int, archive: str, output_path: Path, version: str,
-    programs_used: set[int] | None = None,
-) -> int:
-    instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
-    entries = [
-        convert_cps1_instrument_to_mucom(instrument, program, archive)
-        for program, instrument in instruments
-    ]
-    text = (
-        "; CPS-1 YM2151 voices exported in MUCOM tone-definition syntax.\n"
-        "; YM2151 DT2 and AM/LFO settings are not represented by this format.\n\n"
-        + "\n\n".join(entries)
-        + "\n"
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(text, encoding="ascii", newline="\r\n")
     return len(instruments)
 
 
@@ -1553,7 +1499,6 @@ def convert_game(
     output_dir: Path | None = None,
     wav_dir: Path | None = None,
     vm5_output: Path | None = None,
-    muc_output: Path | None = None,
     opm_output: Path | None = None,
 ) -> None:
     game = read_game(xml_path)
@@ -1675,12 +1620,6 @@ def convert_game(
         print(f"Wrote {program_count} YM2151 programs to {voice_path}")
     except ValueError as exc:
         print(f"Skipping VM5 voice export: {exc}")
-    muc_path = muc_output or BASE_DIR / "voices" / f"{game.archive}.muc"
-    try:
-        muc_count = write_mucom_library(data, tables, game.archive, muc_path, game.version, fm_programs)
-        print(f"Wrote {muc_count} MUCOM YM2151 voice definitions to {muc_path}")
-    except ValueError as exc:
-        print(f"Skipping MUCOM voice export: {exc}")
     opm_path = opm_output or BASE_DIR / "voices" / f"{game.archive}.opm"
     try:
         opm_count = write_opm_library(data, tables, game.archive, opm_path, game.version, fm_programs)
@@ -1701,7 +1640,6 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, help="directory for generated MIDI files")
     parser.add_argument("--wav-dir", type=Path, help="directory for extracted PCM WAV files")
     parser.add_argument("--vm5-output", type=Path, help="path for the generated MA-5 VM5 voice library")
-    parser.add_argument("--muc-output", type=Path, help="path for the generated MUCOM voice definitions")
     parser.add_argument("--opm-output", type=Path, help="path for the generated YM2151 OPM voice definitions")
     arguments = parser.parse_args()
     convert_game(
@@ -1709,7 +1647,6 @@ def main() -> None:
         arguments.output_dir,
         arguments.wav_dir,
         arguments.vm5_output,
-        arguments.muc_output,
         arguments.opm_output,
     )
 

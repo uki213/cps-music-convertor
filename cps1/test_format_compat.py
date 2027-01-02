@@ -140,21 +140,26 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                                  (expected_rate, expected_rate, expected_rate))
                 self.assertEqual((op[1] >> 4, op[2] & 15, op[5]), (11, 10, 0x75))
 
+    def test_vm5_total_level_is_quarter_attenuation_plus_one(self):
+        for attenuation, expected in ((0, 1), (40, 11), (127, 33)):
+            with self.subTest(attenuation=attenuation):
+                with patch.object(c, "cps1_operator_attenuation", return_value=attenuation):
+                    record = c.convert_cps1_fm_instrument(bytes(40), 0)
+                self.assertEqual([record[27 + i * 7 + 3] >> 2 for i in range(4)],
+                                 [expected] * 4)
+
     def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
         instruments = [bytes([index]) * 40 for index in range(24)]
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            vm5, muc, opm, sf2 = (root / f"voices.{ext}" for ext in ("vm5", "muc", "opm", "sf2"))
+            vm5, opm, sf2 = (root / f"voices.{ext}" for ext in ("vm5", "opm", "sf2"))
             with patch.object(c, "load_cps1_instruments", return_value=instruments):
                 self.assertEqual(c.write_vm5_library(b"", 0, vm5, "CPS1_V4.25", {2, 23}), 2)
-                self.assertEqual(c.write_mucom_library(b"", 0, "test", muc, "CPS1_V4.25", {2, 23}), 2)
                 self.assertEqual(c.write_opm_library(b"", 0, "test", opm, "CPS1_V4.25", {2, 23}), 2)
             data = vm5.read_bytes()
             self.assertEqual(struct.unpack_from(">I", data, 4)[0], len(data) - 8)
             self.assertEqual(len(data), 8 + 2 * 55)
             self.assertEqual([data[8 + i * 55 + 21] for i in range(2)], [2, 23])
-            self.assertIn("@2:{", muc.read_text())
-            self.assertIn("@23:{", muc.read_text())
             parsed = make_sf2.parse_opm(opm)
             self.assertEqual([item["number"] for item in parsed], [2, 23])
             samples = [
