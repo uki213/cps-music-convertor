@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>YM2151 Dump Parser</title>
+</head>
+<body>
+  <p>開発者ツール（F12）の Console を確認してください。</p>
+  <script>
+    /**
+     * 16進ダンプ文字列（空白・改行・カンマ区切り）を Uint8Array に変換
+     */
+    function parseHexDump(dumpText) {
+      const tokens = dumpText
+        .replace(/0x/gi, '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const bytes = new Uint8Array(tokens.length);
+      for (let i = 0; i < tokens.length; i++) {
+        bytes[i] = Number.parseInt(tokens[i], 16) & 0xff;
+      }
+      return bytes;
+    }
+
+    function dumpAllChannelsSummary(parsed) {
+      return parsed.channels.map((c) => ({
+        ch: c.ch,
+        track: c.ch + 1, // 1..8
+        rl: c.rl,
+        fb: c.fb,
+        con: c.con,
+        kc: '0x' + c.kc.toString(16).padStart(2, '0'),
+        ops: c.operators
+          .map((o) => `${o.slot}:MUL=${o.mul},DT1=${o.dt1},TL=${o.tl},AR=${o.ar},D1R=${o.d1r},D1L=${o.d1l},RR=${o.rr}`)
+          .join(' | '),
+      }));
+    }
+
+    /**
+     * YM2151 (OPM) 256バイトダンプを音色パラメータへデコード
+     */
+    function decodeYM2151Dump(dumpText) {
+      const mem = parseHexDump(dumpText);
+      if (mem.length < 0x100) {
+        throw new Error(`256バイト必要ですが ${mem.length} バイトしかありません。`);
+      }
+
+      // OPMスロット順: M1(0x40), M2(0x48), C1(0x50), C2(0x58)
+      const slotOffsets = [0x00, 0x08, 0x10, 0x18];
+      const slotNames = ['M1', 'M2', 'C1', 'C2'];
+
+      const channels = [];
+      for (let ch = 0; ch < 8; ch++) {
+        const rlFbCon = mem[0x20 + ch];
+        const kc = mem[0x28 + ch];
+        const kf = mem[0x30 + ch];
+        const pmsAms = mem[0x38 + ch];
+
+        const operators = slotOffsets.map((offset, idx) => {
+          const dt1Mul = mem[0x40 + offset + ch];
+          const tl = mem[0x60 + offset + ch];
+          const ksAr = mem[0x80 + offset + ch];
+          const amsEnD1r = mem[0xa0 + offset + ch];
+          const dt2D2r = mem[0xc0 + offset + ch];
+          const d1lRr = mem[0xe0 + offset + ch];
+
+          return {
+            slot: slotNames[idx],
+            raw: { dt1Mul, tl, ksAr, amsEnD1r, dt2D2r, d1lRr },
+            dt1: (dt1Mul >> 4) & 0x07,
+            mul: dt1Mul & 0x0f,
+            tl: tl & 0x7f,
+            ks: (ksAr >> 6) & 0x03,
+            ar: ksAr & 0x1f,
+            amsEn: (amsEnD1r >> 7) & 0x01,
+            d1r: amsEnD1r & 0x1f,
+            dt2: (dt2D2r >> 6) & 0x03,
+            d2r: dt2D2r & 0x1f,
+            d1l: (d1lRr >> 4) & 0x0f,
+            rr: d1lRr & 0x0f,
+          };
+        });
+
+        channels.push({
+          ch,
+          raw: { rlFbCon, kc, kf, pmsAms },
+          rl: (rlFbCon >> 6) & 0x03, // 3: L+R, 2: L, 1: R, 0: Mute
+          fb: (rlFbCon >> 3) & 0x07,
+          con: rlFbCon & 0x07,
+          kc,
+          kf: (kf >> 2) & 0x3f,
+          pms: (pmsAms >> 4) & 0x07,
+          ams: pmsAms & 0x03,
+          operators,
+        });
+      }
+
+      return {
+        lfo: {
+          clkFreq: mem[0x10],
+          amd: mem[0x19] & 0x7f,
+          pmd: mem[0x19] & 0x80 ? mem[0x19] & 0x7f : 0,
+          wave: mem[0x1b] & 0x03,
+        },
+        channels,
+      };
+    }
+
+    // 実行例
+    const sampleDump = `
+00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,
+c8,00,00,00,15,00,00,00,cd,00,00,02,00,00,00,00,
+fc,e8,fb,fb,f7,fb,fc,f7,52,36,56,52,56,4c,55,4d,
+00,00,00,00,00,00,ec,00,00,00,20,20,00,00,00,00,
+31,06,72,72,0f,13,31,0f,70,00,31,31,0a,01,70,0a,
+72,05,31,31,02,53,72,02,30,01,71,71,02,01,30,02,
+21,1d,25,25,31,26,21,3a,26,15,21,21,16,26,26,1f,
+0e,25,21,21,17,26,16,22,0e,0e,12,12,17,0a,16,22,
+1f,df,12,12,1f,5f,1f,1f,1f,9f,12,12,1f,1f,1f,1f,
+0d,df,14,14,1f,1f,0d,1f,0d,9f,14,14,1f,9f,0d,1f,
+9f,8f,8e,8e,8e,8a,9f,8e,9f,9f,8e,8e,8d,8a,9f,8d,
+9f,8d,80,80,8c,89,9f,8c,9f,9f,82,82,8c,8b,9f,8c,
+00,07,00,00,40,06,00,40,00,05,00,00,00,06,00,00,
+00,06,00,00,00,06,00,00,00,02,01,01,00,04,00,00,
+02,23,1a,1a,f6,16,02,f6,02,03,5a,5a,f6,15,02,f6,
+06,23,0a,0a,f5,16,06,f5,06,06,3a,3a,f5,14,06,f5,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,
+`;
+
+    // 修正箇所: parseHexDump ではなく decodeYM2151Dump を呼ぶ
+    const parsed = decodeYM2151Dump(sampleDump);
+
+    console.log('LFO:', parsed.lfo);
+    console.table(dumpAllChannelsSummary(parsed));
+    console.log(JSON.stringify(parsed.channels, null, 2));
+  </script>
+</body>
+</html>

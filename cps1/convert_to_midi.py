@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import struct
 import wave
@@ -29,28 +28,31 @@ PCM_NOTE_BASE = 24
 CPS1_FM_INSTRUMENT_SIZE = 40
 VM5_PROGRAM_COUNT = 127
 # VM5 algorithm and the YM2151 register index (0=M1, 1=M2, 2=C1, 3=C2) placed
-# in each VM5 operator, for each YM2151 algorithm. The table is a chosen voicing:
-# only algorithms 0, 4 and 7 keep the YM2151 connections. Algorithm 5 copies M1
-# and drops C2.
+# in each VM5 operator, for each YM2151 algorithm. None marks a muted operator.
 VM5_ALGORITHMS = (
     (4, (0, 2, 1, 3)),
     (6, (0, 2, 1, 3)),
-    (6, (0, 2, 1, 3)),
-    (6, (1, 0, 2, 3)),
+    (4, (None, 2, 1, 3)),
+    (4, (None, 0, 2, 3)),
     (5, (0, 2, 1, 3)),
-    (5, (0, 2, 0, 1)),
-    (5, (1, 0, 2, 3)),
+    (5, (0, 1, 0, 2)),
+    (0, (0, 1, None, None)),
     (2, (0, 2, 1, 3)),
 )
 # Carrier operator positions of each VM5 algorithm.
-VM5_CARRIERS = {2: (0, 1, 2, 3), 3: (3,), 4: (3,), 5: (1, 3), 6: (0, 3), 7: (0, 2, 3)}
-# A full-level modulator shifts the phase by 4 cycles on the YM2151 but 0.42 in
-# ma_fm_core (MA-3/5 reimplementation): 20*log10(4/0.42) dB = 26 TL steps.
-VM5_MODULATOR_TL_OFFSET = 26
-YM2151_EG_HZ = 3579545 / 64 / 3
-YM2151_MIDDLE_C_KEYCODE = 15
+VM5_CARRIERS = {
+    0: (1,),
+    1: (0, 1),
+    2: (0, 1, 2, 3),
+    3: (3,),
+    4: (3,),
+    5: (1, 3),
+    6: (0, 3),
+    7: (0, 2, 3),
+}
 FM_BANK_MSB = 124
 FM_BANK_LSB = 2
+FM_SPLIT_BANK_LSB = 3
 PCM_BANK_MSB = 125
 PCM_BANK_LSB = 0
 PCM_CHANNEL_VOLUME = 127
@@ -111,6 +113,7 @@ class Track:
     channel: int
     events: list[tuple[int, int, bytes]] = field(default_factory=list)
     note_count: int = 0
+    bank_lsb: int = FM_BANK_LSB
 
     def add(self, tick: int, priority: int, data: bytes) -> None:
         self.events.append((tick, priority, data))
@@ -476,60 +479,46 @@ def used_pcm_sample_indices(
     }
 
 
-def ym2151_eg_step(rate: int, key_scale: int) -> tuple[int, float]:
-    """Effective rate and mean EG increment per tick (ymfm), for a note at middle C."""
-    rate = min(63, rate + (YM2151_MIDDLE_C_KEYCODE >> (3 - key_scale)))
-    return rate, 8 if rate >= 60 else (4 + (rate & 3)) * 2.0 ** ((rate >> 2) - 14)
-
-
-def nearest_ma_rate(seconds: float, slowest: float, fastest: float) -> int:
-    rate = 1 + 14 * math.log(seconds / slowest) / math.log(fastest / slowest)
-    return max(1, min(15, round(rate)))
-
-
-def vm5_attack_rate(attack_rate: int, key_scale: int) -> int:
-    if not attack_rate:
-        return 0
-    rate, step = ym2151_eg_step(attack_rate * 2, key_scale)
-    if rate >= 62:
-        return 15
-    # Match the time to half amplitude (64 of 1024 attenuation units):
-    # exponential on the YM2151, linear in ma_fm_core.
-    ticks = math.log(1024 / 65) / -math.log(1 - step / 16)
-    return nearest_ma_rate(ticks / YM2151_EG_HZ / 0.5, 0.35, 0.0008)
-
-
-def vm5_decay_rate(rate: int, key_scale: int) -> int:
-    """Convert a 6-bit YM2151 decay, sustain or release rate (without KS)."""
+def vm5_rate_from_ym_5bit(rate: int) -> int:
+    """Scale a nonzero 5-bit YM2151 decay/sustain rate to MA's 4-bit range."""
     if not rate:
         return 0
-    _, step = ym2151_eg_step(rate, key_scale)
-    # Match the time to fall 20 dB: linear in dB on the YM2151 (0.09375 dB per
-    # unit), linear in amplitude in ma_fm_core (90% of its full-scale time).
-    seconds = 20 / 0.09375 / step / YM2151_EG_HZ
-    return nearest_ma_rate(seconds / 0.9, 4.0, 0.004)
+    return max(1, min(15, round(rate * 15 / 31)))
 
 
-def vm5_sustain_level(level: int) -> int:
-    # YM2151 D1L is 3 dB per step (15 = 93 dB); ma_fm_core uses amplitude 1 - SL/15.
-    decibels = 93 if level == 15 else 3 * level
-    return round(15 * (1 - 10 ** (-decibels / 20)))
+def vm5_feedback(feedback: int) -> int:
+    # ymfm shifts the sum of two 14-bit outputs by (10 - FB); MA feeds back
+    # their normalized average times FB/24 cycles. Match peak phase depth.
+    return min(7, (3 * (1 << feedback) + 4) // 8)
 
 
-def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
+def convert_cps1_fm_instrument(
+    instrument: bytes, program: int, split_layer: bool = False
+) -> bytes:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
 
     algorithm = instrument[5] & 0x07
-    feedback = instrument[5] >> 3 & 0x07
-    vm5_algorithm, operator_order = VM5_ALGORITHMS[algorithm]
+    feedback = vm5_feedback(instrument[5] >> 3 & 0x07)
+    vm5_algorithm, source_operator_order = VM5_ALGORITHMS[algorithm]
+    operator_order: tuple[int | None, ...] = source_operator_order
+    if split_layer:
+        split_routes = {
+            2: (0, (0, 3, None, None)),
+            3: (0, (1, 3, None, None)),
+            5: (0, (0, 3, None, None)),
+            6: (1, (2, 3, None, None)),
+        }
+        if algorithm not in split_routes:
+            raise ValueError(f"YM2151 algorithm {algorithm} has no split VM5 layer")
+        vm5_algorithm, operator_order = split_routes[algorithm]
     algorithm_matches = algorithm in (0, 4, 7)
     lfo_enabled = bool(instrument[1] & 0x80)
     lfo_rate = round(instrument[2] * 3 / 255) if lfo_enabled else 0
     pitch_depth = round((instrument[6] >> 4) * 3 / 15) if lfo_enabled else 0
     amplitude_depth = instrument[6] & 0x03 if lfo_enabled else 0
 
-    suffix = "" if algorithm_matches else " *"
+    suffix = "B" if split_layer else ("" if algorithm_matches else " *")
     name = f"@{program:03d}{suffix}".encode("ascii").ljust(16, b"\x00")
     result = bytearray(
         struct.pack(
@@ -538,7 +527,7 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
             name,
             0,
             FM_BANK_MSB,
-            FM_BANK_LSB,
+            FM_SPLIT_BANK_LSB if split_layer else FM_BANK_LSB,
             program,
             0,
             0,
@@ -547,24 +536,42 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
     result.extend((0, 0x79, (lfo_rate << 6) | vm5_algorithm))
 
     for vm5_operator, operator in enumerate(operator_order):
+        if operator is None:
+            if algorithm == 3 and not split_layer and vm5_operator == 0:
+                op2_source = operator_order[1]
+                if op2_source is None:
+                    raise ValueError("YM2151 algorithm 3 requires a VM5 OP2 source")
+                ym_feedback = instrument[5] >> 3 & 0x07
+                multiplier = instrument[20 + op2_source] & 0x0F
+                result.extend(
+                    (
+                        0,
+                        0,
+                        0,
+                        (63 - 2 * ym_feedback) << 2,
+                        0,
+                        multiplier << 4,
+                        ym_feedback,
+                    )
+                )
+                continue
+            result.extend((0, 0, 0, 63 << 2, 0, 0, 0))
+            continue
         dt_multiplier = instrument[20 + operator]
         key_attack = instrument[24 + operator]
         am_decay = instrument[28 + operator]
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
 
-        total_level = cps1_operator_attenuation(instrument, operator)
-        if vm5_operator not in VM5_CARRIERS[vm5_algorithm]:
-            total_level -= VM5_MODULATOR_TL_OFFSET
-        total_level = max(0, min(63, total_level))
+        total_level = max(0, min(63, cps1_operator_attenuation(instrument, operator)))
         key_scale = key_attack >> 6
         # YM2151 KS 2-3 is closest to the MA-5 strong rate scaling (KSR).
         ksr = 1 if key_scale >= 2 else 0
-        attack = vm5_attack_rate(key_attack & 0x1F, key_scale)
-        decay = vm5_decay_rate((am_decay & 0x1F) * 2, key_scale)
-        sustain_rate = vm5_decay_rate((dt2_sustain & 0x1F) * 2, key_scale)
-        release = vm5_decay_rate((sustain_release & 0x0F) * 4 + 2, key_scale)
-        sustain_level = vm5_sustain_level(sustain_release >> 4)
+        attack = vm5_rate_from_ym_5bit(key_attack & 0x1F)
+        decay = vm5_rate_from_ym_5bit(am_decay & 0x1F)
+        sustain_rate = vm5_rate_from_ym_5bit(dt2_sustain & 0x1F)
+        release = max(1, sustain_release & 0x0F)
+        sustain_level = sustain_release >> 4
         amplitude_enabled = lfo_enabled and bool(am_decay & 0x80)
         vibrato_enabled = lfo_enabled and pitch_depth > 0
 
@@ -665,7 +672,7 @@ def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> 
 def used_fm_programs(tracks: list[Track]) -> set[int]:
     programs: set[int] = set()
     for track in tracks:
-        if track.channel == 9:
+        if track.channel == 9 or track.bank_lsb != FM_BANK_LSB:
             continue
         current_program = 0
         for _tick, _priority, payload in sorted(track.events, key=lambda event: (event[0], event[1])):
@@ -675,6 +682,89 @@ def used_fm_programs(tracks: list[Track]) -> set[int]:
             elif status == 0x90 and payload[2] != 0:
                 programs.add(current_program)
     return programs
+
+
+def duplicate_split_tracks(tracks: list[Track], split_programs: set[int]) -> list[Track]:
+    if not split_programs:
+        return tracks
+
+    occupied_channels = {track.channel for track in tracks}
+    available_channels = [
+        channel for channel in range(16)
+        if channel != 9 and channel not in occupied_channels
+    ]
+    result = list(tracks)
+
+    for track in tracks:
+        if track.channel == 9 or track.bank_lsb != FM_BANK_LSB:
+            continue
+        current_program = 0
+        has_split_notes = False
+        for _tick, _priority, payload in sorted(
+            track.events, key=lambda event: (event[0], event[1])
+        ):
+            status = payload[0] & 0xF0
+            if status == 0xC0:
+                current_program = payload[1]
+            elif status == 0x90 and len(payload) >= 3 and payload[2] != 0:
+                has_split_notes |= current_program in split_programs
+        if not has_split_notes:
+            continue
+        if not available_channels:
+            raise ValueError("not enough free MIDI channels for split FM voices")
+        channel = available_channels.pop(0)
+        split_track = Track(
+            f"{track.name} split",
+            channel,
+            bank_lsb=FM_SPLIT_BANK_LSB,
+        )
+        if 0 in split_programs:
+            split_track.add(0, 0, bytes((0xC0 | channel, 0)))
+
+        current_program = 0
+        active_split_notes: dict[int, int] = {}
+
+        for _tick, _priority, payload in sorted(
+            track.events, key=lambda event: (event[0], event[1])
+        ):
+            status = payload[0] & 0xF0
+            if status == 0xC0:
+                current_program = payload[1]
+                if current_program in split_programs:
+                    split_track.add(
+                        _tick, _priority,
+                        bytes((0xC0 | split_track.channel, current_program)),
+                    )
+                continue
+            if status == 0x90 and len(payload) >= 3 and payload[2] != 0:
+                if current_program in split_programs:
+                    split_track.add(
+                        _tick, _priority,
+                        bytes(((payload[0] & 0xF0) | split_track.channel,)) + payload[1:],
+                    )
+                    note = payload[1]
+                    active_split_notes[note] = active_split_notes.get(note, 0) + 1
+                    split_track.note_count += 1
+                continue
+            if status == 0x80 or (
+                status == 0x90 and len(payload) >= 3 and payload[2] == 0
+            ):
+                note = payload[1]
+                if active_split_notes.get(note, 0):
+                    split_track.add(
+                        _tick, _priority,
+                        bytes(((payload[0] & 0xF0) | split_track.channel,)) + payload[1:],
+                    )
+                    active_split_notes[note] -= 1
+                continue
+            if payload[0] < 0xF0:
+                split_track.add(
+                    _tick, _priority,
+                    bytes(((payload[0] & 0xF0) | split_track.channel,)) + payload[1:],
+                )
+        result.append(split_track)
+
+    return result
 
 
 def selected_instruments(
@@ -694,14 +784,23 @@ def selected_instruments(
 def write_vm5_library(
     code_rom: bytes, tables_offset: int, output_path: Path, version: str,
     programs_used: set[int] | None = None,
+    split_programs: set[int] | None = None,
 ) -> int:
     programs = bytearray()
     instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
+    split_programs = set() if split_programs is None else split_programs
+    if not split_programs <= {program for program, _instrument in instruments}:
+        raise ValueError("split VM5 programs must also be selected base programs")
+    if len(instruments) + len(split_programs) > 128:
+        raise ValueError("VM5 library exceeds the 128 voice-record limit after split voices")
     for program, instrument in instruments:
         programs.extend(convert_cps1_fm_instrument(instrument, program))
+    for program, instrument in instruments:
+        if program in split_programs:
+            programs.extend(convert_cps1_fm_instrument(instrument, program, split_layer=True))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"VOM5" + struct.pack(">I", len(programs)) + programs)
-    return len(instruments)
+    return len(instruments) + len(split_programs)
 
 
 def convert_cps1_instrument_to_opm(instrument: bytes, program: int, archive: str) -> str:
@@ -797,19 +896,24 @@ def make_midi(
         (0, -2, b"\xf0" + variable_length(5) + b"\x7e\x7f\x09\x01\xf7"),
         (0, 0, b"\xff\x03" + bytes((len(track_name),)) + track_name)
     ]
-    def add_bank_select(tick: int, priority: int, channel: int) -> None:
-        msb, lsb = (
-            (PCM_BANK_MSB, PCM_BANK_LSB) if channel == 9
-            else (FM_BANK_MSB, FM_BANK_LSB)
-        )
+    channel_banks: dict[int, int] = {}
+    for track in tracks:
+        if track.channel == 9:
+            continue
+        previous_bank = channel_banks.setdefault(track.channel, track.bank_lsb)
+        if previous_bank != track.bank_lsb:
+            raise ValueError(f"MIDI channel {track.channel + 1} is assigned to multiple FM banks")
+
+    def add_bank_select(tick: int, priority: int, channel: int, bank_lsb: int) -> None:
+        msb, lsb = (PCM_BANK_MSB, PCM_BANK_LSB) if channel == 9 else (FM_BANK_MSB, bank_lsb)
         events.append((tick, priority, bytes((0xB0 | channel, 0, msb))))
         events.append((tick, priority, bytes((0xB0 | channel, 32, lsb))))
 
     fm_channels = sorted({track.channel for track in tracks if track.channel != 9})
     for channel in fm_channels:
-        add_bank_select(0, 0, channel)
+        add_bank_select(0, 0, channel, channel_banks[channel])
     if any(track.channel == 9 for track in tracks):
-        add_bank_select(0, 0, 9)
+        add_bank_select(0, 0, 9, PCM_BANK_LSB)
         events.append((0, 0, b"\xc9\x00"))
         events.append((0, 0, bytes((0xB9, 7, PCM_CHANNEL_VOLUME))))
     for tick, micros_per_beat in sorted(set(tempo_events)):
@@ -817,7 +921,9 @@ def make_midi(
     for track in tracks:
         for tick, priority, payload in track.events:
             if payload[0] & 0xF0 == 0xC0:
-                add_bank_select(tick, priority, payload[0] & 0x0F)
+                channel = payload[0] & 0x0F
+                bank_lsb = PCM_BANK_LSB if channel == 9 else channel_banks[channel]
+                add_bank_select(tick, priority, channel, bank_lsb)
             events.append((tick, priority, payload))
     chunk = midi_track(events)
     return b"MThd" + struct.pack(">IHHH", 6, 0, 1, ppqn) + chunk
@@ -1020,7 +1126,9 @@ def decode_track(
                 transpose = signed_byte(value)
             elif status == 0x0C:
                 raw = value >> 2
-                pitch_bend = round((raw * 100 / 63) - (100 if raw >= 32 else 0))
+                pitch_bend = int(
+                    (raw * 100 / 63) - (100 if raw >= 32 else 0)
+                )
                 if not sample_channel:
                     if held_note is not None and tied_pitch is not None:
                         emit_bend(tick, (tied_pitch - held_note) + pitch_bend / 100)
@@ -1651,6 +1759,31 @@ def convert_game(
     if any(program >= VM5_PROGRAM_COUNT for program in fm_programs):
         raise ValueError("YM2151 program 127 is outside the supported voice table")
 
+    source_instruments = load_cps1_instruments(data, tables, game.version)
+    invalid_programs = sorted(
+        program for program in fm_programs if program >= len(source_instruments)
+    )
+    if invalid_programs:
+        raise ValueError(
+            f"YM2151 program numbers outside the instrument table: {invalid_programs}"
+        )
+    split_programs = {
+        program for program in fm_programs
+        if (source_instruments[program][5] & 0x07) in (2, 3, 5, 6)
+    }
+    if len(fm_programs) + len(split_programs) > 128:
+        raise ValueError("VM5 library exceeds the 128 voice-record limit after split voices")
+    if split_programs:
+        decoded = [
+            (
+                code,
+                title,
+                duplicate_split_tracks(tracks, split_programs),
+                tempos,
+            )
+            for code, title, tracks, tempos in decoded
+        ]
+
     used_sample_indices = used_pcm_sample_indices(
         pcm_samples,
         pcm_notes_by_program,
@@ -1670,9 +1803,13 @@ def convert_game(
     print(f"Using CPS-1 tables offset 0x{tables:x} ({len(decoded)} sequences)")
     voice_path = vm5_output or BASE_DIR / "voices" / f"{game.archive}.vm5"
     try:
-        program_count = write_vm5_library(data, tables, voice_path, game.version, fm_programs)
-        print(f"Wrote {program_count} YM2151 programs to {voice_path}")
+        program_count = write_vm5_library(
+            data, tables, voice_path, game.version, fm_programs, split_programs
+        )
+        print(f"Wrote {program_count} VM5 voice records to {voice_path}")
     except ValueError as exc:
+        if split_programs:
+            raise
         print(f"Skipping VM5 voice export: {exc}")
     opm_path = opm_output or BASE_DIR / "voices" / f"{game.archive}.opm"
     try:

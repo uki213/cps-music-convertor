@@ -82,8 +82,8 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
     def test_vm5_algorithm_table(self):
         # VM5 algorithm and YM2151 register index + 1 (M1, M2, C1, C2) per operator.
         table = (
-            (4, [1, 3, 2, 4]), (6, [1, 3, 2, 4]), (6, [1, 3, 2, 4]), (6, [2, 1, 3, 4]),
-            (5, [1, 3, 2, 4]), (5, [1, 3, 1, 2]), (5, [2, 1, 3, 4]), (2, [1, 3, 2, 4]),
+            (4, [1, 3, 2, 4]), (6, [1, 3, 2, 4]), (4, [0, 3, 2, 4]),             (4, [1, 1, 3, 4]),
+            (5, [1, 3, 2, 4]), (5, [1, 2, 1, 3]),             (0, [1, 2, 0, 0]), (2, [1, 3, 2, 4]),
         )
         for algorithm, (vm5_algorithm, order) in enumerate(table):
             for feedback in (0, 5):
@@ -95,11 +95,153 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                     self.assertEqual(record[26] & 7, vm5_algorithm)
                     self.assertEqual([record[27 + i * 7 + 5] >> 4 for i in range(4)], order)
                     # Feedback follows M1, including its copy in algorithm 5.
-                    self.assertEqual([record[27 + i * 7 + 6] & 7 for i in range(4)],
-                                     [feedback if op == 1 else 0 for op in order])
+                    expected_feedback = [
+                        c.vm5_feedback(feedback) if op == 1 else 0 for op in order
+                    ]
+                    if algorithm == 3:
+                        expected_feedback[0] = feedback
+                    self.assertEqual(
+                        [record[27 + i * 7 + 6] & 7 for i in range(4)],
+                        expected_feedback,
+                    )
                     name = record[2:18].split(b"\x00", 1)[0].decode("ascii")
                     self.assertEqual(name, "@023" if algorithm in (0, 4, 7) else "@023 *")
                     self.assertEqual(tuple(record[19:22]), (124, 2, 23))
+
+    def test_vm5_algorithms_2_3_5_and_6_split_uses_two_program_banks(self):
+        for algorithm, primary_algorithm, primary_order in (
+            (2, 4, [0, 3, 2, 4]),
+            (3, 4, [1, 1, 3, 4]),
+            (5, 5, [1, 2, 1, 3]),
+            (6, 0, [1, 2, 0, 0]),
+        ):
+            with self.subTest(algorithm=algorithm):
+                instrument = bytearray(40)
+                instrument[5] = algorithm | (3 << 3)
+                instrument[20:24] = bytes((0x11, 0x22, 0x33, 0x44))
+
+                primary = c.convert_cps1_fm_instrument(bytes(instrument), 12)
+                split = c.convert_cps1_fm_instrument(bytes(instrument), 12, split_layer=True)
+                self.assertEqual((primary[20], primary[21], primary[26] & 7),
+                                 (2, 12, primary_algorithm))
+                self.assertEqual(
+                    [primary[27 + i * 7 + 5] >> 4 for i in range(4)],
+                    primary_order,
+                )
+                split_algorithm = 1 if algorithm == 6 else 0
+                self.assertEqual(
+                    (split[20], split[21], split[26] & 7),
+                    (3, 12, split_algorithm),
+                )
+                secondary_order = {
+                    2: [1, 4, 0, 0],
+                    3: [2, 4, 0, 0],
+                    5: [1, 4, 0, 0],
+                    6: [3, 4, 0, 0],
+                }[algorithm]
+                self.assertEqual([split[27 + i * 7 + 5] >> 4 for i in range(4)],
+                                 secondary_order)
+                secondary_feedback = 3 if algorithm in (2, 5) else 0
+                self.assertEqual([split[27 + i * 7 + 6] & 7 for i in range(4)],
+                                 [secondary_feedback, 0, 0, 0])
+                if algorithm == 2:
+                    self.assertEqual(primary[27 + 3], 63 << 2)
+                if algorithm == 3:
+                    self.assertEqual(primary[27 + 3], (63 - 2 * 3) << 2)
+                    self.assertEqual([primary[27 + i * 7 + 6] & 7 for i in range(4)],
+                                     [3, 3, 0, 0])
+
+    def test_vm5_total_level_is_passthrough_for_all_algorithms(self):
+        source_tl = (12, 24, 36, 64)
+        for algorithm in range(8):
+            instrument = bytearray(40)
+            instrument[5] = algorithm
+            with self.subTest(algorithm=algorithm, split_layer=False):
+                with patch.object(
+                    c,
+                    "cps1_operator_attenuation",
+                    side_effect=lambda _instrument, op: source_tl[op],
+                ):
+                    record = c.convert_cps1_fm_instrument(bytes(instrument), 0)
+                order = c.VM5_ALGORITHMS[algorithm][1]
+                expected = [63 if op is None else min(63, source_tl[op]) for op in order]
+                self.assertEqual(
+                    [record[27 + i * 7 + 3] >> 2 for i in range(4)],
+                    expected,
+                )
+
+        for algorithm in (2, 3, 5, 6):
+            instrument = bytearray(40)
+            instrument[5] = algorithm
+            with self.subTest(algorithm=algorithm, split_layer=True):
+                with patch.object(
+                    c,
+                    "cps1_operator_attenuation",
+                    side_effect=lambda _instrument, op: source_tl[op],
+                ):
+                    record = c.convert_cps1_fm_instrument(
+                        bytes(instrument), 0, split_layer=True
+                    )
+                order = {
+                    2: (0, 3, None, None),
+                    3: (1, 3, None, None),
+                    5: (0, 3, None, None),
+                    6: (2, 3, None, None),
+                }[algorithm]
+                expected = [63 if op is None else min(63, source_tl[op]) for op in order]
+                self.assertEqual(
+                    [record[27 + i * 7 + 3] >> 2 for i in range(4)],
+                    expected,
+                )
+
+    def test_split_track_duplicates_only_notes_using_split_programs(self):
+        track = c.Track("FM 1", 0)
+        track.add(0, 0, b"\xc0\x05")
+        track.add(8, 2, b"\x90\x3c\x7f")
+        track.add(12, 1, b"\xe0\x00\x40")
+        track.add(16, 2, b"\x80\x3c\x00")
+        track.add(20, 0, b"\xc0\x07")
+        track.add(24, 2, b"\x90\x3e\x7f")
+        expanded = c.duplicate_split_tracks([track], {5})
+        self.assertEqual(len(expanded), 2)
+        split = expanded[1]
+        self.assertEqual((split.channel, split.bank_lsb, split.note_count), (1, 3, 1))
+        self.assertEqual(split.events, [
+            (0, 0, b"\xc1\x05"),
+            (8, 2, b"\x91\x3c\x7f"),
+            (12, 1, b"\xe1\x00\x40"),
+            (16, 2, b"\x81\x3c\x00"),
+        ])
+        self.assertEqual(c.used_fm_programs(expanded), {5, 7})
+        midi = c.make_midi(expanded, [])
+        self.assertIn(b"\xb1\x20\x03", midi)
+
+    def test_vm5_library_writes_split_voices_in_alternate_bank(self):
+        instruments = [bytes(40) for _ in range(7)]
+        for program, algorithm in ((2, 2), (3, 3), (5, 5), (6, 6)):
+            split_instrument = bytearray(40)
+            split_instrument[5] = algorithm
+            instruments[program] = bytes(split_instrument)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "split.vm5"
+            with patch.object(c, "load_cps1_instruments", return_value=instruments):
+                self.assertEqual(
+                    c.write_vm5_library(
+                        b"", 0, path, "CPS1_V4.25", {2, 3, 5, 6}, {2, 3, 5, 6}
+                    ),
+                    8,
+                )
+            data = path.read_bytes()
+            self.assertEqual(len(data), 8 + 8 * 55)
+            voices = [data[8 + i * 55:8 + (i + 1) * 55] for i in range(8)]
+            self.assertEqual([(voice[20], voice[21], voice[26] & 7) for voice in voices],
+                             [(2, 2, 4), (2, 3, 4), (2, 5, 5),
+                              (2, 6, 0), (3, 2, 0), (3, 3, 0),
+                              (3, 5, 0), (3, 6, 1)])
+
+    def test_vm5_feedback_matches_ymfm_phase_depth(self):
+        self.assertEqual([c.vm5_feedback(value) for value in range(8)],
+                         [0, 1, 2, 3, 6, 7, 7, 7])
 
     def test_vm5_envelope_conversion(self):
         def convert(rate, key_scale=0, sustain_release=0x00):
@@ -126,18 +268,51 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             self.assertEqual(values, sorted(values))
             self.assertEqual((values[0], values[-1]), (1, 15))
         self.assertEqual([convert(1, sustain_release=d1l << 4)["sl"] for d1l in (0, 1, 2, 15)],
-                         [0, 4, 7, 15])
+                         [0, 1, 2, 15])
         self.assertEqual([(convert(10, ks)["ksr"], convert(10, ks)["ksl"]) for ks in range(4)],
                          [(0, 0), (0, 0), (1, 0), (1, 0)])
 
-    def test_vm5_total_level_keeps_carriers_and_offsets_modulators(self):
-        # YM2151 algorithm 0 is a serial chain: only the last operator is a carrier.
-        for tl, modulator, carrier in ((20, 0, 20), (40, 14, 40), (100, 63, 63)):
+    def test_vm5_decay_sustain_release_and_sustain_level_scale_by_resolution(self):
+        instrument = bytearray(40)
+        instrument[5] = 7
+        instrument[24] = 8
+        instrument[28] = 15
+        instrument[32] = 7
+        instrument[36] = 0x23
+        op = c.convert_cps1_fm_instrument(bytes(instrument), 0)[27:34]
+        self.assertEqual(op[2] >> 4, 4)
+        self.assertEqual(op[1] & 15, 7)
+        self.assertEqual(op[0] >> 4, 3)
+        self.assertEqual(op[1] >> 4, 3)
+        self.assertEqual(op[2] & 15, 2)
+
+        instrument[24] = 7
+        op = c.convert_cps1_fm_instrument(bytes(instrument), 0)[27:34]
+        self.assertEqual(op[2] >> 4, 3)
+
+    def test_vm5_algorithm_3_feedback_controls_synthetic_operator_level(self):
+        instrument = bytearray(40)
+        instrument[5] = 3
+        instrument[20] = 0x27
+        for feedback in (0, 1, 5, 7):
+            with self.subTest(feedback=feedback):
+                instrument[5] = 3 | (feedback << 3)
+                record = c.convert_cps1_fm_instrument(bytes(instrument), 0)
+                op1 = record[27:34]
+                op2 = record[34:41]
+                self.assertEqual(op1[:3], b"\x00\x00\x00")
+                self.assertEqual(op1[3], (63 - 2 * feedback) << 2)
+                self.assertEqual(op1[4], 0)
+                self.assertEqual(op1[5], op2[5] & 0xF0)
+                self.assertEqual(op1[6], feedback)
+
+    def test_vm5_total_level_is_unchanged_for_modulators_and_carriers(self):
+        for tl, expected in ((20, 20), (40, 40), (100, 63)):
             with self.subTest(tl=tl):
                 with patch.object(c, "cps1_operator_attenuation", return_value=tl):
                     record = c.convert_cps1_fm_instrument(bytes(40), 0)
                 self.assertEqual([record[27 + i * 7 + 3] >> 2 for i in range(4)],
-                                 [modulator] * 3 + [carrier])
+                                 [expected] * 4)
 
     def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
         instruments = [bytes([index]) * 40 for index in range(24)]
@@ -311,6 +486,19 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         track, _ = c.decode_track(bytes((0x07, 42, 0x21, 0x17)), 0, 0, "FM", {})
         self.assertIn((0, 1, b"\xb0\x07\x2a"), track.events)
         self.assertIn((0, 2, b"\x90\x0c\x7f"), track.events)
+
+    def test_pitch_bend_cents_round_toward_zero(self):
+        for value, expected_cents in ((0x0C, 4), (0xF0, -4)):
+            with self.subTest(value=value):
+                track, _ = c.decode_track(
+                    bytes((0x0C, value, 0x17)), 0, 0, "FM", {}
+                )
+                bend = next(payload for _, _, payload in track.events if payload[0] == 0xE0)
+                wheel = bend[1] | (bend[2] << 7)
+                expected_wheel = round(
+                    8192 + expected_cents / 100 * (8192 / 18)
+                )
+                self.assertEqual(wheel, expected_wheel)
 
 
 if __name__ == "__main__":
