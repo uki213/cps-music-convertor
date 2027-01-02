@@ -61,6 +61,7 @@ PCM_BANK_LSB = 0
 PCM_MIDI_PROGRAM = 2
 PCM_CHANNEL_VOLUME = 127
 MIDI_MASTER_VOLUME = 100
+VM5_KSL_SCALE = 0.5
 FM_CHANNEL_DETUNE_SCALE = 1 / 16
 MasterVolumeMode = Literal["v3v4_music", "v3v4_effect", "v5_music"]
 DELTA_TABLE = (
@@ -523,7 +524,7 @@ class Cps1KeyScaling:
 
     def vm5_ksl(self, key_scale: int) -> int:
         # ma_fm_core approximates KSL as 0/1.5/3/6 dB per octave above C4.
-        delta_db = 0.75 * (
+        delta_db = 0.75 * VM5_KSL_SCALE * (
             self.attenuation(72, key_scale) - self.attenuation(60, key_scale)
         )
         return min(range(4), key=lambda ksl: abs((0, 1.5, 3, 6)[ksl] - delta_db))

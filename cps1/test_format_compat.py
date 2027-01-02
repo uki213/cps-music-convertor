@@ -240,14 +240,21 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         multiply = bytes((value >> 4) * (value & 15) for value in range(256))
         scaling = c.Cps1KeyScaling(bytes(codes), bytes(curve), multiply)
         self.assertEqual((scaling.attenuation(60, 15), scaling.attenuation(72, 15)), (3, 7))
-        self.assertEqual(scaling.vm5_ksl(15), 2)
+        self.assertEqual(scaling.vm5_ksl(15), 1)
         self.assertEqual(scaling.vm5_ksl(0x8F), 0)
         instrument = bytearray(40)
         instrument[9] = 15
         record = c.convert_cps1_fm_instrument(bytes(instrument), 0, key_scaling=scaling)
-        self.assertEqual((record[30] >> 2, record[30] & 3), (19, 2))
+        self.assertEqual((record[30] >> 2, record[30] & 3), (19, 1))
         opm = c.convert_cps1_instrument_to_opm(bytes(instrument), 0, "test", scaling)
         self.assertEqual(int(opm.splitlines()[3].split()[6]), 19)
+
+    def test_key_scaling_halves_attenuation_before_quantization(self):
+        scaling = c.Cps1KeyScaling(bytes(98), bytes(128), bytes(256))
+        for delta, expected in ((-4, 0), (0, 0), (2, 0), (4, 1), (8, 2), (16, 3)):
+            with self.subTest(delta=delta):
+                with patch.object(c.Cps1KeyScaling, "attenuation", side_effect=(10 + delta, 10)):
+                    self.assertEqual(scaling.vm5_ksl(15), expected)
 
     @unittest.skipUnless((c.ROM_DIR / "sf2ce.zip").is_file(), "SF2CE ROM not available")
     def test_sf2ce_key_scaling_and_voice_exports(self):
@@ -265,7 +272,7 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         )
         self.assertEqual(scaling.attenuation(60, 15), 15)
         self.assertEqual(scaling.attenuation(72, 15), 19)
-        self.assertEqual(scaling.vm5_ksl(15), 2)
+        self.assertEqual(scaling.vm5_ksl(15), 1)
         self.assertEqual(scaling.vm5_ksl(0x8F), 0)
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -279,12 +286,12 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             self.assertEqual(
                 [(primary[27 + op * 7 + 3] >> 2, primary[27 + op * 7 + 3] & 3)
                  for op in range(4)],
-                [(49, 0), (35, 2), (35, 2), (3, 0)],
+                [(49, 0), (35, 1), (35, 1), (3, 0)],
             )
             self.assertEqual(
                 [(split[27 + op * 7 + 3] >> 2, split[27 + op * 7 + 3] & 3)
                  for op in range(4)],
-                [(35, 2), (3, 0), (63, 0), (63, 0)],
+                [(35, 1), (3, 0), (63, 0), (63, 0)],
             )
             self.assertEqual(
                 [int(line.split()[6]) for line in opm.read_text(encoding="utf-8").splitlines()
