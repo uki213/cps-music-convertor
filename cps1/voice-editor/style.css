@@ -54,6 +54,7 @@ details .controls { margin-top: 18px; }
 .key.active { background: #67e2cd; }
 .key span { position: absolute; bottom: 8px; left: 5px; font-size: 10px; }
 footer { text-align: center; padding-top: 8px; }
+footer a { color: #9eddd3; }
 @media (max-width: 650px) {
   main { padding: 24px 14px; }
   header { align-items: start; flex-direction: column; }

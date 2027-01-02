@@ -155,7 +155,16 @@ async function ensureAudio() {
     audioPromise = (async () => {
       const context = new AudioContext();
       try {
-        await context.audioWorklet.addModule('./worklet.js');
+        if (!context.audioWorklet) throw new Error('この環境ではAudioWorkletを使用できません');
+        const workletSource = typeof __WORKLET_SOURCE__ === 'string' ? __WORKLET_SOURCE__ : null;
+        const workletUrl = workletSource
+          ? URL.createObjectURL(new Blob([workletSource], { type: 'text/javascript' }))
+          : './worklet.js';
+        try {
+          await context.audioWorklet.addModule(workletUrl);
+        } finally {
+          if (workletSource) URL.revokeObjectURL(workletUrl);
+        }
         const node = new AudioWorkletNode(context, 'ym2151-voice', { outputChannelCount: [2] });
         node.connect(context.destination);
         audio = node;
@@ -181,7 +190,7 @@ async function noteOn(id, note) {
   } catch (error) {
     pressed.delete(id);
     paintKeys();
-    status(`音源を開始できません: ${error.message}。localhostで開き、依存ライブラリをインストールしてください。`, true);
+    status(`音源を開始できません: ${error.message}。対応ブラウザで開いてください。`, true);
   }
 }
 

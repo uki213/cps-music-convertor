@@ -3,9 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "build": "node build.mjs",
+    "test": "node --test && node build.mjs --check"
   },
   "dependencies": {
     "@datamoc/mwg-retro-audio": "0.7.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

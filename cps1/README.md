@@ -44,29 +44,30 @@ python .\cps1\convert_to_midi.py .\cps1\games\sf2ce.xml --opm-output .\exports\s
 
 ### ブラウザ音色エディタ（オプション）
 
-Node.js 20.19以降とPythonが必要です。初回のみ依存ライブラリをインストールし、
-ローカルサーバーを起動します。
-
-```powershell
-cd .\cps1\voice-editor
-npm install
-python -m http.server 8000 --bind 127.0.0.1
-```
-
-ブラウザで `http://127.0.0.1:8000/` を開き、「音色を開く」からコンバーターが
+`cps1/voice-editor/index.html` をブラウザで直接開き、「音色を開く」からコンバーターが
 生成した `.opm`（または手元のMUCOM形式 `.muc`）を選択します。音色を選択し、各パラメーターを編集して
 画面下の鍵盤またはパソコンのキーで試聴できます。「OPMで保存」は編集した音色を
 含むライブラリ全体を別ファイルとしてダウンロードします。元ファイルは変更しません。
 アルゴリズム図はALGの変更に合わせてオペレーターの接続と出力を表示します。
 画面上のOP1・OP2・OP3・OP4は、OPM形式のM1・C1・M2・C2にそれぞれ対応します。
-作業を終えたらサーバーをCtrl+Cで停止してください。
+ローカルサーバーやNode.jsのインストールは利用時には不要です。
 
 試聴には [@datamoc/mwg-retro-audio](https://github.com/datamoc/mwg-retro-audio)
 （MPL-2.0）のYM2151エミュレーターを使用します。実機との完全一致は保証されません。
 MUCOMからの読み込みでは形式にないDT2・AM・LFOを0にします。パンはYM2151の
 左・中央・右に近似され、ノイズはチャンネル8でのみ鳴ります。SLOTの変更は
 次の発鍵から反映されます。編集内容は保存するまでブラウザ上だけに保持されます。
-ファイルを直接開くのではなく、上記のローカルサーバーを使用してください。
+AudioWorkletに対応したブラウザが必要です。
+
+エディタのソースを変更した開発者は、Node.js 20.19以降で以下を実行して
+単体HTMLを再生成します。
+
+```powershell
+cd .\cps1\voice-editor
+npm ci
+npm run build
+npm test
+```
 
 ## XMLとROM
 
