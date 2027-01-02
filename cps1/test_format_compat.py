@@ -123,30 +123,43 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                                      [0, 0, 0])
                     self.assertEqual(tuple(record[19:22]), (124, 2, 23))
 
-    def test_vm5_envelope_rate_scaling_and_detune(self):
-        for rate in (0, 1, 2, 15, 16, 30, 31):
-            with self.subTest(rate=rate):
-                instrument = bytearray(40)
-                instrument[5] = 7
-                instrument[20] = 0x57
-                instrument[24] = rate
-                instrument[28] = rate
-                instrument[32] = rate
-                instrument[36] = 0xAB
-                record = c.convert_cps1_fm_instrument(bytes(instrument), 0)
-                op = record[27:34]
-                expected_rate = max(1, rate // 2) if rate else 0
-                self.assertEqual((op[2] >> 4, op[1] & 15, op[0] >> 4),
-                                 (expected_rate, expected_rate, expected_rate))
-                self.assertEqual((op[1] >> 4, op[2] & 15, op[5]), (11, 10, 0x75))
+    def test_vm5_envelope_conversion(self):
+        def convert(rate, key_scale=0, sustain_release=0x00):
+            instrument = bytearray(40)
+            instrument[5] = 7
+            instrument[24] = key_scale << 6 | rate
+            instrument[28] = instrument[32] = rate
+            instrument[36] = sustain_release
+            op = c.convert_cps1_fm_instrument(bytes(instrument), 0)[27:34]
+            return {"ar": op[2] >> 4, "dr": op[1] & 15, "sr": op[0] >> 4,
+                    "rr": op[1] >> 4, "sl": op[2] & 15, "ksr": op[0] & 1,
+                    "ksl": op[3] & 3}
 
-    def test_vm5_total_level_is_quarter_attenuation_plus_one(self):
-        for attenuation, expected in ((0, 1), (40, 11), (127, 33)):
-            with self.subTest(attenuation=attenuation):
-                with patch.object(c, "cps1_operator_attenuation", return_value=attenuation):
+        stopped = convert(0)
+        instrument = bytearray(40)
+        instrument[20] = 0x57
+        self.assertEqual(c.convert_cps1_fm_instrument(bytes(instrument), 0)[32], 0x75)
+        self.assertEqual((stopped["ar"], stopped["dr"], stopped["sr"]), (0, 0, 0))
+        # Release has no stopped rate on the YM2151.
+        self.assertEqual(stopped["rr"], 1)
+        results = [convert(rate) for rate in range(1, 32)]
+        for name in ("ar", "dr", "sr"):
+            values = [result[name] for result in results]
+            self.assertEqual(values, sorted(values))
+            self.assertEqual((values[0], values[-1]), (1, 15))
+        self.assertEqual([convert(1, sustain_release=d1l << 4)["sl"] for d1l in (0, 1, 2, 15)],
+                         [0, 4, 7, 15])
+        self.assertEqual([(convert(10, ks)["ksr"], convert(10, ks)["ksl"]) for ks in range(4)],
+                         [(0, 0), (0, 0), (1, 0), (1, 0)])
+
+    def test_vm5_total_level_keeps_carriers_and_offsets_modulators(self):
+        # YM2151 algorithm 0 is a serial chain: only the last operator is a carrier.
+        for tl, modulator, carrier in ((20, 0, 20), (40, 14, 40), (100, 63, 63)):
+            with self.subTest(tl=tl):
+                with patch.object(c, "cps1_operator_attenuation", return_value=tl):
                     record = c.convert_cps1_fm_instrument(bytes(40), 0)
                 self.assertEqual([record[27 + i * 7 + 3] >> 2 for i in range(4)],
-                                 [expected] * 4)
+                                 [modulator] * 3 + [carrier])
 
     def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
         instruments = [bytes([index]) * 40 for index in range(24)]

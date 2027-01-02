@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import struct
 import wave
@@ -28,6 +29,13 @@ PCM_NOTE_BASE = 24
 CPS1_FM_INSTRUMENT_SIZE = 40
 VM5_PROGRAM_COUNT = 127
 VM5_ALGORITHM_MAP = (4, 3, 3, 6, 5, 7, 7, 2)
+# Carrier operator positions of each VM5 algorithm.
+VM5_CARRIERS = {2: (0, 1, 2, 3), 3: (3,), 4: (3,), 5: (1, 3), 6: (0, 3), 7: (0, 2, 3)}
+# A full-level modulator shifts the phase by 4 cycles on the YM2151 but 0.42 in
+# ma_fm_core (MA-3/5 reimplementation): 20*log10(4/0.42) dB = 26 TL steps.
+VM5_MODULATOR_TL_OFFSET = 26
+YM2151_EG_HZ = 3579545 / 64 / 3
+YM2151_MIDDLE_C_KEYCODE = 15
 FM_BANK_MSB = 124
 FM_BANK_LSB = 2
 PCM_BANK_MSB = 125
@@ -455,6 +463,46 @@ def used_pcm_sample_indices(
     }
 
 
+def ym2151_eg_step(rate: int, key_scale: int) -> tuple[int, float]:
+    """Effective rate and mean EG increment per tick (ymfm), for a note at middle C."""
+    rate = min(63, rate + (YM2151_MIDDLE_C_KEYCODE >> (3 - key_scale)))
+    return rate, 8 if rate >= 60 else (4 + (rate & 3)) * 2.0 ** ((rate >> 2) - 14)
+
+
+def nearest_ma_rate(seconds: float, slowest: float, fastest: float) -> int:
+    rate = 1 + 14 * math.log(seconds / slowest) / math.log(fastest / slowest)
+    return max(1, min(15, round(rate)))
+
+
+def vm5_attack_rate(attack_rate: int, key_scale: int) -> int:
+    if not attack_rate:
+        return 0
+    rate, step = ym2151_eg_step(attack_rate * 2, key_scale)
+    if rate >= 62:
+        return 15
+    # Match the time to half amplitude (64 of 1024 attenuation units):
+    # exponential on the YM2151, linear in ma_fm_core.
+    ticks = math.log(1024 / 65) / -math.log(1 - step / 16)
+    return nearest_ma_rate(ticks / YM2151_EG_HZ / 0.5, 0.35, 0.0008)
+
+
+def vm5_decay_rate(rate: int, key_scale: int) -> int:
+    """Convert a 6-bit YM2151 decay, sustain or release rate (without KS)."""
+    if not rate:
+        return 0
+    _, step = ym2151_eg_step(rate, key_scale)
+    # Match the time to fall 20 dB: linear in dB on the YM2151 (0.09375 dB per
+    # unit), linear in amplitude in ma_fm_core (90% of its full-scale time).
+    seconds = 20 / 0.09375 / step / YM2151_EG_HZ
+    return nearest_ma_rate(seconds / 0.9, 4.0, 0.004)
+
+
+def vm5_sustain_level(level: int) -> int:
+    # YM2151 D1L is 3 dB per step (15 = 93 dB); ma_fm_core uses amplitude 1 - SL/15.
+    decibels = 93 if level == 15 else 3 * level
+    return round(15 * (1 - 10 ** (-decibels / 20)))
+
+
 def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
@@ -502,24 +550,27 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
 
-        attenuation = cps1_operator_attenuation(instrument, operator)
-        total_level = min(63, round(attenuation / 4) + 1)
+        total_level = cps1_operator_attenuation(instrument, operator)
+        if vm5_operator not in VM5_CARRIERS[vm5_algorithm]:
+            total_level -= VM5_MODULATOR_TL_OFFSET
+        total_level = max(0, min(63, total_level))
         key_scale = key_attack >> 6
-        # A nonzero source rate must not become the stopped MA-5 rate.
-        attack = max(1, (key_attack & 0x1F) >> 1) if key_attack & 0x1F else 0
-        decay = max(1, (am_decay & 0x1F) >> 1) if am_decay & 0x1F else 0
-        sustain_rate = max(1, (dt2_sustain & 0x1F) >> 1) if dt2_sustain & 0x1F else 0
-        release = sustain_release & 0x0F
-        sustain_level = sustain_release >> 4
+        # YM2151 KS 2-3 is closest to the MA-5 strong rate scaling (KSR).
+        ksr = 1 if key_scale >= 2 else 0
+        attack = vm5_attack_rate(key_attack & 0x1F, key_scale)
+        decay = vm5_decay_rate((am_decay & 0x1F) * 2, key_scale)
+        sustain_rate = vm5_decay_rate((dt2_sustain & 0x1F) * 2, key_scale)
+        release = vm5_decay_rate((sustain_release & 0x0F) * 4 + 2, key_scale)
+        sustain_level = vm5_sustain_level(sustain_release >> 4)
         amplitude_enabled = lfo_enabled and bool(am_decay & 0x80)
         vibrato_enabled = lfo_enabled and pitch_depth > 0
 
         result.extend(
             (
-                sustain_rate << 4,
+                (sustain_rate << 4) | ksr,
                 (release << 4) | decay,
                 (attack << 4) | sustain_level,
-                (total_level << 2) | key_scale,
+                total_level << 2,  # KSL (level scaling) has no YM2151 equivalent
                 (amplitude_depth << 5)
                 | (0x10 if amplitude_enabled else 0)
                 | (pitch_depth << 1)
