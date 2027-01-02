@@ -117,13 +117,18 @@ def read_game(path: Path) -> Game:
     tables_offset, version = resolve_game_from_builtin(
         archive, code_rom_names
     )
-    if version not in ("CPS1_V4.25", "CPS1_V3.50", "CPS1_V2.00"):
+    if version not in (
+        "CPS1_V1.00",
+        "CPS1_V2.00",
+        "CPS1_V3.50",
+        "CPS1_V4.25",
+        "CPS1_V5.00",
+        "CPS1_V5.02",
+    ):
         raise ValueError(
             f"unsupported CPS-1 format version {version!r} for {archive!r}; "
-            f"expected 'CPS1_V4.25', 'CPS1_V3.50' or 'CPS1_V2.00'"
+            f"expected CPS-1 format V1.00 through V5.02"
         )
-    # For now, we treat both versions the same way since they're likely to be
-    # compatible at the core conversion level, but can be extended for specific differences
 
     roms: list[tuple[int, str]] = []
     pcm_roms: list[tuple[int, str]] = []
@@ -189,6 +194,79 @@ def read_rom_file(archive: str, filename: str) -> bytes:
     raise FileNotFoundError(
         f"ROM not found: {folder_path} or {filename!r} in {zip_path}"
     )
+
+
+def read_u16(data: bytes, offset: int) -> int:
+    if offset < 0 or offset + 2 > len(data):
+        raise ValueError(f"16-bit read outside ROM at 0x{offset:x}")
+    return struct.unpack_from(">H", data, offset)[0]
+
+
+def read_u16_le(data: bytes, offset: int) -> int:
+    if offset < 0 or offset + 2 > len(data):
+        raise ValueError(f"16-bit read outside ROM at 0x{offset:x}")
+    return struct.unpack_from("<H", data, offset)[0]
+
+
+def signed_u16(value: int) -> int:
+    return value - 0x10000 if value >= 0x8000 else value
+
+
+def resolve_table_layout(data: bytes, tables_offset: int, version: str) -> tuple[int, int, int]:
+    """Return (sequence_table_offset, num_sequences, instrument_table_offset)."""
+    if version == "CPS1_V1.00":
+        if tables_offset + 3 > len(data):
+            raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
+        num_sequences = data[tables_offset]
+        sequence_table = tables_offset + 3
+        instrument_table = sequence_table + (num_sequences + 1) * 2
+        return sequence_table, num_sequences, instrument_table
+
+    if version == "CPS1_V2.00":
+        if tables_offset + 3 > len(data):
+            raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
+        num_sequences = data[tables_offset]
+        sequence_table = tables_offset + 3
+        instrument_table = read_u16(data, tables_offset + 1)
+        return sequence_table, num_sequences, instrument_table
+
+    if version == "CPS1_V3.50":
+        if tables_offset + 4 > len(data):
+            raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
+        num_sequences = data[tables_offset]
+        sequence_table = tables_offset + 4
+        instrument_table = read_u16(data, tables_offset + 2)
+        return sequence_table, num_sequences, instrument_table
+
+    if version == "CPS1_V4.25":
+        if tables_offset + 6 > len(data):
+            raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
+        num_sequences = data[tables_offset]
+        sequence_table = tables_offset + 6
+        instrument_table = read_u16(data, tables_offset + 2)
+        return sequence_table, num_sequences, instrument_table
+
+    if version in ("CPS1_V5.00", "CPS1_V5.02"):
+        if tables_offset + 2 > len(data):
+            raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
+        instrument_table_length = read_u16(data, tables_offset)
+        instrument_table = tables_offset + 2
+        sequence_info = instrument_table + instrument_table_length
+        if sequence_info >= len(data):
+            raise ValueError(f"CPS-1 V5 sequence header outside ROM at 0x{sequence_info:x}")
+        if version == "CPS1_V5.00":
+            if sequence_info + 2 > len(data):
+                raise ValueError(f"CPS-1 V5 sequence header outside ROM at 0x{sequence_info:x}")
+            num_sequences = data[sequence_info]
+            sequence_table = sequence_info + 2
+        else:
+            if sequence_info + 4 > len(data):
+                raise ValueError(f"CPS-1 V5.02 sequence header outside ROM at 0x{sequence_info:x}")
+            num_sequences = read_u16(data, sequence_info)
+            sequence_table = sequence_info + 4
+        return sequence_table, num_sequences, instrument_table
+
+    raise ValueError(f"unsupported CPS-1 format version {version!r}")
 
 
 def load_rom(game: Game) -> bytes:
@@ -296,9 +374,15 @@ def build_pcm_notes_by_program(
         sample_index: PCM_NOTE_BASE + index
         for index, sample_index in enumerate(sorted(samples))
     }
-    if version in ("CPS1_V2.00", "CPS1_V3.50"):
-        # V2.00/V3.50 have no PCM instrument table: the mapping is identity
-        # (program N selects sample N-1), per VGMTrans CPS1Instr.cpp.
+    if version in (
+        "CPS1_V1.00",
+        "CPS1_V2.00",
+        "CPS1_V3.50",
+        "CPS1_V5.00",
+        "CPS1_V5.02",
+    ):
+        # These formats have no V4.25 PCM instrument table: the mapping is
+        # identity (program N selects sample N-1), per VGMTrans CPS1Instr.cpp.
         notes_by_program: dict[int, int] = {}
         for program in range(1, VM5_PROGRAM_COUNT + 1):
             sample_index = program - 1
@@ -403,7 +487,10 @@ def cps1_operator_attenuation(instrument: bytes, operator: int) -> int:
 
 
 def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> list[bytes]:
-    if version == "CPS1_V2.00":
+    if version == "CPS1_V1.00":
+        _, _, instrument_table = resolve_table_layout(code_rom, tables_offset, version)
+        record_size = CPS1_FM_INSTRUMENT_SIZE
+    elif version == "CPS1_V2.00":
         # V2.00: 3-byte header ([count][FM table ptr (2B BE)]), 32-byte records.
         if tables_offset + 3 > len(code_rom):
             raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
@@ -415,21 +502,53 @@ def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> 
             raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
         instrument_table = read_u16(code_rom, tables_offset + 2)
         record_size = CPS1_FM_INSTRUMENT_SIZE
-    else:
+    elif version == "CPS1_V4.25":
         if tables_offset + 6 > len(code_rom):
             raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables_offset:x}")
         instrument_table = read_u16(code_rom, tables_offset + 2)
         record_size = CPS1_FM_INSTRUMENT_SIZE
+    elif version in ("CPS1_V5.00", "CPS1_V5.02"):
+        _, _, instrument_table = resolve_table_layout(code_rom, tables_offset, version)
+        record_size = 32
+    else:
+        raise ValueError(f"unsupported CPS-1 format version {version!r}")
     table_end = instrument_table + VM5_PROGRAM_COUNT * record_size
     if table_end > len(code_rom):
         raise ValueError("CPS-1 YM2151 instrument table extends past the code ROM")
-    return [
+    instruments = [
         code_rom[
             instrument_table + program * record_size :
             instrument_table + (program + 1) * record_size
         ]
         for program in range(VM5_PROGRAM_COUNT)
     ]
+    if version in ("CPS1_V5.00", "CPS1_V5.02"):
+        remapped: list[bytes] = []
+        for instrument in instruments:
+            if len(instrument) != 32:
+                remapped.append(instrument)
+                continue
+            out = bytearray(CPS1_FM_INSTRUMENT_SIZE)
+            out[0] = 0
+            out[1] = instrument[1]
+            out[2] = instrument[2]
+            out[3] = instrument[3]
+            out[4] = instrument[4]
+            out[5] = instrument[7]
+            out[6] = instrument[6]
+            out[7] = instrument[0]
+            for operator in range(4):
+                out[8 + operator] = instrument[28 + operator] & 0x7F
+                out[12 + operator] = instrument[8 + operator]
+                out[16 + operator] = instrument[12 + operator]
+                out[20 + operator] = instrument[16 + operator]
+                out[24 + operator] = instrument[20 + operator]
+                out[28 + operator] = instrument[24 + operator]
+                out[32 + operator] = instrument[20 + operator]
+                out[36 + operator] = instrument[24 + operator]
+            remapped.append(bytes(out))
+        return remapped
+    return instruments
 
 
 def write_vm5_library(code_rom: bytes, tables_offset: int, output_path: Path, version: str) -> int:
@@ -563,12 +682,6 @@ def write_opm_library(
     return VM5_PROGRAM_COUNT
 
 
-def read_u16(data: bytes, offset: int) -> int:
-    if offset < 0 or offset + 2 > len(data):
-        raise ValueError(f"16-bit read outside ROM at 0x{offset:x}")
-    return struct.unpack_from(">H", data, offset)[0]
-
-
 def signed_byte(value: int) -> int:
     return value - 256 if value >= 128 else value
 
@@ -595,7 +708,11 @@ def midi_track(events: list[tuple[int, int, bytes]]) -> bytes:
     return b"MTrk" + struct.pack(">I", len(output)) + output
 
 
-def make_midi(tracks: list[Track], tempo_events: list[tuple[int, int]]) -> bytes:
+def make_midi(
+    tracks: list[Track],
+    tempo_events: list[tuple[int, int]],
+    ppqn: int = PPQN,
+) -> bytes:
     track_name = b"CPS-1"
     events: list[tuple[int, int, bytes]] = [
         (0, -3, b"\xf0" + variable_length(6) + b"\x7f\x7f\x04\x01\x00\x7f\xf7"),
@@ -618,7 +735,7 @@ def make_midi(tracks: list[Track], tempo_events: list[tuple[int, int]]) -> bytes
     for track in tracks:
         events.extend(track.events)
     chunk = midi_track(events)
-    return b"MThd" + struct.pack(">IHHH", 6, 0, 1, PPQN) + chunk
+    return b"MThd" + struct.pack(">IHHH", 6, 0, 1, ppqn) + chunk
 
 
 def decode_track(
@@ -628,6 +745,8 @@ def decode_track(
     name: str,
     pcm_notes_by_program: dict[int, int],
     stop_tick: int | None = None,
+    version: str = "CPS1_V4.25",
+    sequence_start: int = 0,
 ) -> tuple[Track, list[tuple[int, int]]]:
     channel = track_index % 16
     track = Track(name, channel)
@@ -680,10 +799,17 @@ def decode_track(
             delta = DELTA_TABLE[table][selector]
             if status & 0x1F:
                 if sample_channel:
-                    if sample_program not in pcm_notes_by_program:
+                    if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                        effective_program = (
+                            (status & 0x1F) + OCTAVE_TABLE[note_state & 0x0F] - 1
+                        )
+                        effective_program = effective_program % 128
+                    else:
+                        effective_program = sample_program
+                    if effective_program not in pcm_notes_by_program:
                         tick += delta
                         continue
-                    key = pcm_notes_by_program[sample_program]
+                    key = pcm_notes_by_program[effective_program]
                 else:
                     key = max(
                         0,
@@ -801,12 +927,25 @@ def decode_track(
             else:
                 loops[loop_num] -= 1
                 pos += 1
-            if pos + 2 > len(data):
-                break
-            jump = read_u16(data, pos)
-            pos += 2
-            if not jump:
-                break
+            if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                if pos >= len(data):
+                    break
+                if (data[pos] & 0x80) == 0:
+                    jump_byte = data[pos]
+                    pos += 1
+                    jump = pos - jump_byte
+                else:
+                    if pos + 2 > len(data):
+                        break
+                    jump = pos + 2 + signed_u16(read_u16(data, pos))
+                    pos += 2
+            else:
+                if pos + 2 > len(data):
+                    break
+                jump = read_u16(data, pos)
+                pos += 2
+                if not jump:
+                    break
             if loops[loop_num] == 0:
                 loop_offsets[loop_num] = 0
             else:
@@ -820,14 +959,19 @@ def decode_track(
                     break
                 note_state = (note_state & 0x97) | data[pos]
                 pos += 1
-                pos = read_u16(data, pos)
+                jump = read_u16(data, pos)
+                if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                    pos += 2
+                    pos += signed_u16(jump)
+                else:
+                    pos = jump
             else:
                 pos += 3
         elif status == 0x16:
             if pos + 2 > len(data):
                 break
             target = read_u16(data, pos)
-            if target == 0:
+            if version not in ("CPS1_V5.00", "CPS1_V5.02") and target == 0:
                 break
             if stop_tick is None:
                 # Measurement pass (VGMTrans FIND_DELTA_LENGTH): record the
@@ -837,7 +981,10 @@ def decode_track(
                 forever_offsets.add(command_offset)
             # else: stretch pass (CONVERT_TO_MIDI) — loop forever until the
             # stop_tick bound above terminates the track.
-            pos = target
+            if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                pos = pos + 2 + signed_u16(target)
+            else:
+                pos = target
         elif status == 0x17:
             break
         elif status == 0x18:
@@ -862,18 +1009,208 @@ def decode_track(
     return track, tempo_events
 
 
+def decode_track_v1(
+    data: bytes,
+    start: int,
+    track_index: int,
+    name: str,
+    stop_tick: int | None = None,
+) -> tuple[Track, list[tuple[int, int]]]:
+    """Decode the CPS1_V1.00 opcode set and little-endian loop targets."""
+    channel = track_index % 16
+    track = Track(name, channel)
+    tempo_events: list[tuple[int, int]] = []
+    pos = start
+    tick = 0
+    note_duration = 0
+    cps0transpose = 0
+    prog_num = -1
+    loops = [0] * 3
+    loop_offsets = [0] * 3
+    forever_offsets: set[int] = set()
+    shorten_delta = 0
+    extend_delta = False
+    tie_counter = 0
+    held_note: int | None = None
+    held_tie = False
+
+    for _ in range(MAX_STEPS):
+        if stop_tick is not None and tick >= stop_tick:
+            break
+        if pos >= len(data):
+            break
+        command_offset = pos
+        status = data[pos]
+        pos += 1
+
+        if status >= 0x40:
+            shift = max(0, ((status >> 5) & 7) - 2)
+            delta = 3 << shift
+            if shorten_delta > 0:
+                delta = round(delta / 1.5)
+                shorten_delta -= 1
+            if extend_delta:
+                delta += delta // 2
+                extend_delta = False
+            duration = max(1, (delta * note_duration >> 8) + 1 - 1)
+            key = status & 0x1F
+            if key == 0:
+                if held_tie:
+                    track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
+                    held_tie = False
+                tick += delta
+                continue
+            key += cps0transpose
+            while key > 0x60:
+                key -= 12
+            while key < 0:
+                key += 12
+            key = min(127, max(0, key + 12))
+
+            if tie_counter > 1:
+                if not held_tie:
+                    track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+                    track.note_count += 1
+                elif key != held_note:
+                    track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
+                    track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+                    track.note_count += 1
+                held_tie = True
+                held_note = key
+                tie_counter -= 1
+            else:
+                if held_tie:
+                    if key != held_note:
+                        track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
+                        track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+                        track.note_count += 1
+                        track.add(tick + duration, 0, bytes((0x80 | channel, key, 0)))
+                    else:
+                        tick += duration
+                        delta -= duration
+                        track.add(tick, 0, bytes((0x80 | channel, key, 0)))
+                else:
+                    track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
+                    track.note_count += 1
+                    track.add(tick + duration, 0, bytes((0x80 | channel, key, 0)))
+                held_tie = False
+                held_note = None
+            tick += delta
+            continue
+
+        if 0x20 <= status < 0x40:
+            if status >= 0x30:
+                shorten_delta = status & 0x0F
+            else:
+                tie_counter = (status & 0x0F) + 1
+            continue
+
+        if status == 0x00:
+            if pos + 1 > len(data):
+                break
+            tempo_byte = data[pos]
+            pos += 1
+            tempo_value = (((tempo_byte + 0x80) & 0xFF) >> 3) << 8
+            tempo_value |= ((((tempo_byte + 0x80) & 0xFF) >> 2) << 7) & 0xFF
+            micros = max(1, min(0xFFFFFF, tempo_value << 7))
+            tempo_events.append((tick, micros))
+        elif status == 0x01:
+            if pos >= len(data):
+                break
+            note_duration = data[pos]
+            pos += 1
+        elif status == 0x02:
+            loop_num = 0
+            if loops[loop_num] == 1:
+                loops[loop_num] = 0
+                pos = read_u16_le(data, pos)
+            else:
+                pos += 2
+        elif status in (0x03, 0x04, 0x05):
+            loop_num = status - 0x03
+            if pos + 3 > len(data):
+                break
+            count = data[pos]
+            pos += 1
+            target = read_u16_le(data, pos)
+            pos += 2
+            if count == 0:
+                if command_offset in forever_offsets:
+                    break
+                forever_offsets.add(command_offset)
+                pos = target
+            elif loops[loop_num] == 0:
+                loops[loop_num] = count
+                loop_offsets[loop_num] = target
+                pos = target
+            else:
+                loops[loop_num] -= 1
+                if loops[loop_num] == 0:
+                    loops[loop_num] = 0
+                    loop_offsets[loop_num] = 0
+                else:
+                    pos = target
+        elif status == 0x06:
+            extend_delta = True
+        elif status == 0x07:
+            if pos >= len(data):
+                break
+            cps0transpose = signed_byte(data[pos])
+            pos += 1
+        elif status == 0x08:
+            if pos >= len(data):
+                break
+            pitchbend = data[pos] >> 2
+            pos += 1
+            cents = pitchbend * 100 / 63
+            if pitchbend >= 32:
+                cents = cents - 100
+            track.add(tick, 1, bytes((0xE0 | channel, 0, 0)))
+        elif status == 0x09:
+            pos += 1
+        elif status == 0x0A:
+            pos += 1
+        elif status == 0x0B:
+            pos += 2
+        elif status == 0x0C:
+            if pos >= len(data):
+                break
+            prog_num = data[pos] % 128
+            pos += 1
+            track.add(tick, 1, bytes((0xC0 | channel, prog_num)))
+        elif status == 0x0D:
+            if pos >= len(data):
+                break
+            volume = max(0, min(127, 0x7F + signed_byte(data[pos])))
+            pos += 1
+            track.add(tick, 1, bytes((0xB0 | channel, 7, volume)))
+        elif status == 0x0E:
+            pos += 1
+        elif status == 0x0F:
+            break
+        else:
+            break
+
+    if held_tie and held_note is not None:
+        track.add(tick, 0, bytes((0x80 | channel, held_note, 0)))
+    return track, tempo_events
+
+
 def decode_sequence(
     data: bytes,
     start: int,
     title: str,
     pcm_notes_by_program: dict[int, int],
+    version: str = "CPS1_V4.25",
 ) -> tuple[list[Track], list[tuple[int, int]]]:
     if start >= len(data) or data[start] & 0x80:
         raise ValueError(f"invalid sequence header at 0x{start:x}")
+    max_tracks = 8 if version == "CPS1_V1.00" else 12
+    read_sequence_u16 = read_u16_le if version == "CPS1_V1.00" else read_u16
     # Some entries are placeholders: a valid flag byte but all 12 track
     # pointers zero (e.g. Final Fight BGM 3, code 0x42). Treat them as an
     # empty sequence instead of a failure, matching VGMTrans behavior.
-    if all(read_u16(data, start + 1 + index * 2) == 0 for index in range(12)):
+    if all(read_sequence_u16(data, start + 1 + index * 2) == 0 for index in range(max_tracks)):
         print(f"  warning: {title}: all track pointers empty (skipped)")
         return [], []
     pcm_track = Track("PCM (Channel 10)", 9)
@@ -882,10 +1219,12 @@ def decode_sequence(
 
     # Validate and gather the valid track pointers first.
     entries: list[tuple[int, int]] = []  # (track_index, pointer)
-    for index in range(12):
-        pointer = read_u16(data, start + 1 + index * 2)
+    for index in range(max_tracks):
+        pointer = read_sequence_u16(data, start + 1 + index * 2)
         if pointer == 0:
             continue
+        if version in ("CPS1_V5.00", "CPS1_V5.02"):
+            pointer += start
         if pointer >= len(data):
             print(
                 f"  warning: {title}: invalid track {index + 1} pointer "
@@ -910,10 +1249,15 @@ def decode_sequence(
     measured: list[tuple[int, int, Track, list[tuple[int, int]]]] = []
     for index, pointer in entries:
         try:
-            track, tempos = decode_track(
-                data, pointer, index, f"Track {index + 1:02d}",
-                pcm_notes_by_program, None,
-            )
+            if version == "CPS1_V1.00":
+                track, tempos = decode_track_v1(
+                    data, pointer, index, f"Track {index + 1:02d}", None
+                )
+            else:
+                track, tempos = decode_track(
+                    data, pointer, index, f"Track {index + 1:02d}",
+                    pcm_notes_by_program, None, version, start,
+                )
         except ValueError as exc:
             print(
                 f"  warning: {title}: track {index + 1} at 0x{pointer:x} "
@@ -930,12 +1274,17 @@ def decode_sequence(
     # forever-loop tracks repeat until stopTime (= max track length).
     tracks: list[Track] = []
     for index, pointer, _track, tempos in measured:
-        if index < 8 and track_uses_forever_loop(data, pointer):
+        if index < 8 and track_uses_forever_loop(data, pointer, version, start):
             try:
-                track, _ = decode_track(
-                    data, pointer, index, f"Track {index + 1:02d}",
-                    pcm_notes_by_program, stop_tick,
-                )
+                if version == "CPS1_V1.00":
+                    track, _ = decode_track_v1(
+                        data, pointer, index, f"Track {index + 1:02d}", stop_tick
+                    )
+                else:
+                    track, _ = decode_track(
+                        data, pointer, index, f"Track {index + 1:02d}",
+                        pcm_notes_by_program, stop_tick, version, start,
+                    )
             except ValueError as exc:
                 print(
                     f"  warning: {title}: track {index + 1} at 0x{pointer:x} "
@@ -965,7 +1314,12 @@ def decode_sequence(
     return tracks, tempo_events
 
 
-def track_uses_forever_loop(data: bytes, start: int) -> bool:
+def track_uses_forever_loop(
+    data: bytes,
+    start: int,
+    version: str = "CPS1_V4.25",
+    sequence_start: int = 0,
+) -> bool:
     """Return True if the track starting at ``start`` reaches a ``0x16``
     (Loop Always) opcode, i.e. it loops infinitely until the sequence ends.
 
@@ -990,16 +1344,52 @@ def track_uses_forever_loop(data: bytes, start: int) -> bool:
         if status >= 0x20:
             pos += 1
             continue
-        if 0x0E <= status <= 0x11:
-            target = read_u16(data, pos + 2)
-            if target == 0:
+        if version == "CPS1_V1.00":
+            if status in (0x03, 0x04, 0x05):
+                if pos + 3 > len(data):
+                    return False
+                count = data[pos + 1]
+                target = read_u16_le(data, pos + 2)
+                if count == 0:
+                    return True
+                pos = target
+                continue
+            if status == 0x0F:
                 return False
-            pos = target
+            if status in operand_size:
+                pos += 1 + operand_size[status]
+                continue
+            return False
+        if 0x0E <= status <= 0x11:
+            if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                operand = pos + 2
+                if operand >= len(data):
+                    return False
+                if (data[operand] & 0x80) == 0:
+                    pos = operand + 1 - data[operand]
+                else:
+                    pos = operand + 2 + signed_u16(read_u16(data, operand))
+            else:
+                target = read_u16(data, pos + 2)
+                if target == 0:
+                    return False
+                pos = target
             continue
         if 0x12 <= status <= 0x15:
-            pos = read_u16(data, pos + 2)
+            if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                if pos + 4 > len(data):
+                    return False
+                jump = read_u16(data, pos + 2)
+                pos += 4
+                pos += signed_u16(jump)
+            else:
+                pos = read_u16(data, pos + 2)
             continue
         if status == 0x16:
+            if version in ("CPS1_V5.00", "CPS1_V5.02"):
+                if pos + 3 > len(data):
+                    return False
+                pos = pos + 3 + signed_u16(read_u16(data, pos + 1))
             return True
         if status == 0x17:
             return False
@@ -1046,22 +1436,15 @@ def convert_game(
     destination = output_dir or MIDI_DIR / game.archive
     destination.mkdir(parents=True, exist_ok=True)
 
-    is_v200 = game.version == "CPS1_V2.00"
-    is_v350 = game.version == "CPS1_V3.50"
-    header_size = 3 if is_v200 else 4 if is_v350 else 6
-    if tables + header_size > len(data):
-        raise ValueError(f"CPS-1 tables header outside ROM at 0x{tables:x}")
-    sequence_table = tables + header_size
-    # The count byte records how many of the 256 table slots hold a valid
-    # sequence pointer. VGMTrans only enumerates codes 0..numSeqs-1; codes at
-    # or beyond it read past the table into the instrument data (their
-    # "pointers" are instrument bytes misread as sequences), producing tens of
-    # thousands of bogus notes. Those entries are PCM one-shots or placeholders
-    # with no FM sequence and must not be decoded.
-    num_seqs = data[tables]
-    if num_seqs == 0:
-        num_seqs = min(256, max(game.titles, default=0) + 1)
+    try:
+        sequence_table, num_seqs, _instrument_table = resolve_table_layout(
+            data, tables, game.version
+        )
+    except ValueError:
+        raise
     table_codes = num_seqs
+    if table_codes == 0:
+        table_codes = min(256, max(game.titles, default=0) + 1)
     if sequence_table + table_codes * 2 > len(data):
         raise ValueError(f"CPS-1 sequence pointer table at 0x{tables:x} extends past the code ROM")
 
@@ -1085,13 +1468,18 @@ def convert_game(
                 f"table (numSeqs=0x{table_codes:02x}); no FM sequence, skipped"
             )
             continue
-        sequence_start = read_u16(data, sequence_table + code * 2)
+        if game.version == "CPS1_V1.00":
+            sequence_start = read_u16_le(data, sequence_table + code * 2)
+        else:
+            sequence_start = read_u16(data, sequence_table + code * 2)
         if sequence_start == 0:
             continue
         if sequence_start >= len(data) or data[sequence_start] & 0x80:
             continue
         try:
-            tracks, tempos = decode_sequence(data, sequence_start, title, pcm_notes_by_program)
+            tracks, tempos = decode_sequence(
+                data, sequence_start, title, pcm_notes_by_program, game.version
+            )
         except ValueError as exc:
             failure = f"0x{code:02x} {title}: {exc}"
             break
@@ -1131,7 +1519,7 @@ def convert_game(
         print(f"Skipping OPM voice export: {exc}")
 
     for code, title, tracks, tempos in decoded:
-        midi = make_midi(tracks, tempos)
+        midi = make_midi(tracks, tempos, 24 if game.version == "CPS1_V1.00" else PPQN)
         output = destination / f"{code:02x}_{safe_filename(title)}.mid"
         output.write_bytes(midi)
         print(f"{output.name}: {len(tracks)} tracks, {sum(t.note_count for t in tracks)} notes")

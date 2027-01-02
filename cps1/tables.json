@@ -1,5 +1,5 @@
 {
-  "_comment": "CPS-1 sound-program tables offsets. Sourced from VGMTrans mame_roms.json (v1.3). audiocpu-roms is the primary matching key; tables is the offset, format-version the driver format. Only CPS1_V2.00 / V3.50 / V4.25 are currently supported by the converter.",
+  "_comment": "CPS-1 sound-program tables offsets. Sourced from VGMTrans mame_roms.json (v1.3). audiocpu-roms is the primary matching key; tables is the offset, format-version the driver format. CPS1_V1.00 / V2.00 / V3.50 / V4.25 / V5.00 / V5.02 are supported by the converter.",
   "games": {
     "1941": {
       "format-version": "CPS1_V2.00",
