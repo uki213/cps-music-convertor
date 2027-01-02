@@ -754,7 +754,7 @@ def make_midi(
 ) -> bytes:
     track_name = b"CPS-1"
     events: list[tuple[int, int, bytes]] = [
-        (0, -3, b"\xf0" + variable_length(6) + b"\x7f\x7f\x04\x01\x00\x7f\xf7"),
+        (0, -3, b"\xf0" + variable_length(7) + b"\x7f\x7f\x04\x01\x00\x7f\xf7"),
         (0, -2, b"\xf0" + variable_length(5) + b"\x7e\x7f\x09\x01\xf7"),
         (0, 0, b"\xff\x03" + bytes((len(track_name),)) + track_name)
     ]

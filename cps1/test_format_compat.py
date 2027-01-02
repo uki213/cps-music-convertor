@@ -62,6 +62,49 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         used = c.used_pcm_sample_indices(samples, pcm_notes, {2, 11})
         self.assertEqual(used, {1, 10})
 
+    def test_initial_sysex_keeps_note_timing(self):
+        track = c.Track("test", 0)
+        track.add(0, 2, b"\x90\x3c\x7f")
+        track.add(48, 0, b"\x80\x3c\x00")
+        midi = c.make_midi([track], [(0, 500000)])
+        pos = 22
+        tick = 0
+        note_ticks = []
+
+        def read_varlen():
+            nonlocal pos
+            value = 0
+            while True:
+                byte = midi[pos]
+                pos += 1
+                value = (value << 7) | (byte & 0x7f)
+                if byte < 0x80:
+                    return value
+
+        while pos < len(midi):
+            tick += read_varlen()
+            status = midi[pos]
+            pos += 1
+            if status == 0xf0:
+                length = read_varlen()
+                self.assertEqual(midi[pos + length - 1], 0xf7)
+                pos += length
+            elif status == 0xff:
+                meta_type = midi[pos]
+                pos += 1
+                length = read_varlen()
+                pos += length
+                if meta_type == 0x2f:
+                    break
+            else:
+                self.assertGreaterEqual(status, 0x80)
+                kind = status & 0xf0
+                if kind in (0x80, 0x90):
+                    note_ticks.append((kind, tick))
+                pos += 1 if kind in (0xc0, 0xd0) else 2
+
+        self.assertEqual(note_ticks, [(0x90, 0), (0x80, 48)])
+
 
 if __name__ == "__main__":
     unittest.main()
