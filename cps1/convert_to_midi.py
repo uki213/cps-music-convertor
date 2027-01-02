@@ -10,6 +10,8 @@ import struct
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
+from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -831,7 +833,16 @@ def decode_track(
     version: str = "CPS1_V4.25",
     sequence_start: int = 0,
     used_pcm_programs: set[int] | None = None,
+    instrument_transposes: Sequence[int] = (),
+    global_timeline: Sequence[tuple[int, int]] = (),
+    global_events: list[tuple[int, int]] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
+    """Decode one track.
+
+    Opcode 0x0A is shared by all tracks. ``global_events`` collects this
+    track's (tick, value) changes; ``global_timeline`` supplies the merged,
+    tick-sorted changes of the whole sequence.
+    """
     channel = track_index % 16
     track = Track(name, channel)
     tempo_events: list[tuple[int, int]] = []
@@ -841,6 +852,8 @@ def decode_track(
     note_duration = 0xFF
     transpose = 0
     global_transpose = 0
+    timeline_ticks = [at for at, _value in global_timeline]
+    instrument_transpose = 0
     pitch_bend = 0
     tempo_ticks_per_iteration = 393
     loops = [0] * 4
@@ -901,12 +914,15 @@ def decode_track(
                         continue
                     key = pcm_notes_by_program[effective_program]
                 else:
+                    if timeline_ticks:
+                        latest = bisect_right(timeline_ticks, tick) - 1
+                        global_transpose = global_timeline[latest][1] if latest >= 0 else 0
                     key = max(
                         0,
                         min(
                             127,
                             (status & 0x1F) + OCTAVE_TABLE[note_state & 0x0F] + 11
-                            + transpose + global_transpose,
+                            + transpose + global_transpose + instrument_transpose,
                         ),
                     )
                 duration = delta * note_duration >> 8
@@ -988,11 +1004,18 @@ def decode_track(
                     if used_pcm_programs is not None:
                         used_pcm_programs.add(sample_program)
                 else:
-                    track.add(tick, 1, bytes((0xC0 | channel, value % 128)))
+                    program = value % 128
+                    if program < len(instrument_transposes):
+                        instrument_transpose = instrument_transposes[program]
+                    else:
+                        instrument_transpose = 0
+                    track.add(tick, 1, bytes((0xC0 | channel, program)))
             elif status == 0x09:
                 note_state = (note_state & 0xF8) | value
             elif status == 0x0A:
                 global_transpose = signed_byte(value)
+                if global_events is not None:
+                    global_events.append((tick, global_transpose))
             elif status == 0x0B:
                 transpose = signed_byte(value)
             elif status == 0x0C:
@@ -1107,6 +1130,7 @@ def decode_track_v1(
     track_index: int,
     name: str,
     stop_tick: int | None = None,
+    instrument_transposes: Sequence[int] = (),
 ) -> tuple[Track, list[tuple[int, int]]]:
     """Decode the CPS1_V1.00 opcode set and little-endian loop targets."""
     channel = track_index % 16
@@ -1153,6 +1177,8 @@ def decode_track_v1(
                 tick += delta
                 continue
             key += cps0transpose
+            if 0 <= prog_num < len(instrument_transposes):
+                key += instrument_transposes[prog_num]
             while key > 0x60:
                 key -= 12
             while key < 0:
@@ -1295,6 +1321,7 @@ def decode_sequence(
     pcm_notes_by_program: dict[int, int],
     version: str = "CPS1_V4.25",
     used_pcm_programs: set[int] | None = None,
+    instrument_transposes: Sequence[int] = (),
 ) -> tuple[list[Track], list[tuple[int, int]]]:
     if start >= len(data) or data[start] & 0x80:
         raise ValueError(f"invalid sequence header at 0x{start:x}")
@@ -1337,21 +1364,33 @@ def decode_sequence(
             continue
         entries.append((index, pointer))
 
+    def decode(
+        index: int,
+        pointer: int,
+        stop: int | None,
+        global_timeline: Sequence[tuple[int, int]] = (),
+    ) -> tuple[Track, list[tuple[int, int]]]:
+        name = f"Track {index + 1:02d}"
+        if version == "CPS1_V1.00":
+            return decode_track_v1(
+                data, pointer, index, name, stop, instrument_transposes
+            )
+        events: list[tuple[int, int]] = []
+        result = decode_track(
+            data, pointer, index, name, pcm_notes_by_program, stop, version,
+            start, used_pcm_programs, instrument_transposes, global_timeline, events,
+        )
+        global_by_track[index] = events
+        return result
+
+    global_by_track: dict[int, list[tuple[int, int]]] = {}
+
     # --- Pass 1 (measurement): decode every track once (no stretching) to
     # learn the whole-sequence length, VGMTrans's FIND_DELTA_LENGTH pass.
     measured: list[tuple[int, int, Track, list[tuple[int, int]]]] = []
     for index, pointer in entries:
         try:
-            if version == "CPS1_V1.00":
-                track, tempos = decode_track_v1(
-                    data, pointer, index, f"Track {index + 1:02d}", None
-                )
-            else:
-                track, tempos = decode_track(
-                    data, pointer, index, f"Track {index + 1:02d}",
-                    pcm_notes_by_program, None, version, start,
-                    used_pcm_programs,
-                )
+            track, tempos = decode(index, pointer, None)
         except ValueError as exc:
             print(
                 f"  warning: {title}: track {index + 1} at 0x{pointer:x} "
@@ -1366,28 +1405,31 @@ def decode_sequence(
     # Loop Always) up to the whole-sequence length so its repeating phrase
     # fills the song. This mirrors VGMTrans's CONVERT_TO_MIDI pass, where
     # forever-loop tracks repeat until stopTime (= max track length).
-    tracks: list[Track] = []
+    stretched: list[tuple[int, int, Track, list[tuple[int, int]], int | None]] = []
     for index, pointer, _track, tempos in measured:
+        track = _track
+        track_stop: int | None = None
         if index < 8 and track_uses_forever_loop(data, pointer, version, start):
             try:
-                if version == "CPS1_V1.00":
-                    track, _ = decode_track_v1(
-                        data, pointer, index, f"Track {index + 1:02d}", stop_tick
-                    )
-                else:
-                    track, _ = decode_track(
-                        data, pointer, index, f"Track {index + 1:02d}",
-                        pcm_notes_by_program, stop_tick, version, start,
-                        used_pcm_programs,
-                    )
+                track, _ = decode(index, pointer, stop_tick)
+                track_stop = stop_tick
             except ValueError as exc:
                 print(
                     f"  warning: {title}: track {index + 1} at 0x{pointer:x} "
                     f"failed to stretch ({exc}); using measured track"
                 )
-                track = _track
-        else:
-            track = _track
+        stretched.append((index, pointer, track, tempos, track_stop))
+
+    # --- Pass 3 (global transpose): 0x0A affects every track, so re-decode the
+    # FM tracks against the merged changes of the whole sequence.
+    global_timeline = sorted(
+        (event for index in sorted(global_by_track) for event in global_by_track[index]),
+        key=lambda event: event[0],
+    )
+    tracks: list[Track] = []
+    for index, pointer, track, tempos, track_stop in stretched:
+        if global_timeline and index < 8:
+            track, _ = decode(index, pointer, track_stop, global_timeline)
         if index >= 8:
             has_pcm_tracks = True
             pcm_track.note_count += track.note_count
@@ -1547,6 +1589,14 @@ def convert_game(
     except ValueError:
         pcm_notes_by_program = {}
 
+    # These drivers add the first instrument record byte to every FM note.
+    instrument_transposes: list[int] = []
+    if game.version in ("CPS1_V1.00", "CPS1_V3.50", "CPS1_V4.25"):
+        instrument_transposes = [
+            signed_byte(record[0])
+            for record in load_cps1_instruments(data, tables, game.version)
+        ]
+
     # Attempt to decode every title.
     decoded: list[tuple[int, str, list[Track], list[tuple[int, int]]]] = []
     used_pcm_programs: set[int] = set()
@@ -1576,6 +1626,7 @@ def convert_game(
                 pcm_notes_by_program,
                 game.version,
                 used_pcm_programs,
+                instrument_transposes,
             )
         except ValueError as exc:
             failure = f"0x{code:02x} {title}: {exc}"

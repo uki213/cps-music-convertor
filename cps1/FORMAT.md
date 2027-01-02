@@ -281,7 +281,7 @@ table 2: ( 0,  9, 18, 36, 72, 144,   0)
 - YM2151 チャネル:
   ```
   key = (status & 0x1F) + OCTAVE_TABLE[note_state & 0x0F] + 11
-        + transpose + global_transpose      # 0..127 にクランプ
+        + transpose + global_transpose + instrument_transpose  # 0..127 にクランプ
   ```
 - 長さ: `duration = delta * note_duration >> 8`
 - **タイ** (`note_state & 0x40` かつ非 PCM): ノートオフを発しないまま
@@ -354,6 +354,10 @@ micros_per_beat = ((PPQN << 8) / ticks_per_iteration) / 62.5 * 1_000_000
 #### 移調とピッチベンドの合成
 
 - `global_transpose` (0x0A) と `transpose` (0x0B) は半音単位で加算
+- `global_transpose` は曲全体で共有する。どのトラックで指定しても、
+  同じ時刻以降の全 FM トラックに効く (SF2CE のドライバは RAM `0xD04A` に保持)
+- `instrument_transpose` は現在の音色データ先頭バイト (符号付き)。
+  V1.00 / V3.50 / V4.25 で適用する
 - `pitch_bend` (0x0C) は 0..63 → 0..100% へ換算し、符号付き半音として
   ピッチベンド CC (E0) で出力
 - タイ中の音程変化は**ピッチベンド**で表現 (ノートオンの再送信ではない)

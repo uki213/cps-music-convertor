@@ -289,6 +289,28 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         self.assertFalse(any(payload[:2] == b"\xb9\x07" for _, _, payload in pcm.events))
         self.assertEqual(pcm.note_count, 3)
 
+    def test_global_transpose_applies_to_all_tracks_from_its_tick(self):
+        data = bytearray(0x90)
+        data[0x13:0x15] = (0x40).to_bytes(2, "big")
+        data[0x15:0x17] = (0x60).to_bytes(2, "big")
+        # Track 1 plays a note before track 2 changes the transpose, and one after.
+        data[0x40:0x43] = bytes((0x21, 0x21, 0x17))
+        data[0x60:0x65] = bytes((0x21, 0x0A, 0xFF, 0x21, 0x17))
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "transpose", {})
+        for track in tracks:
+            self.assertEqual(
+                [payload[1] for _, _, payload in track.events if payload[0] & 0xF0 == 0x90],
+                [12, 11],
+            )
+
+    def test_instrument_transpose_follows_program_change(self):
+        data = bytes((0x21, 0x08, 1, 0x21, 0x08, 0, 0x21, 0x17))
+        track, _ = c.decode_track(data, 0, 0, "FM", {}, instrument_transposes=[0, 12])
+        self.assertEqual(
+            [payload[1] for _, _, payload in track.events if payload[0] == 0x90],
+            [12, 24, 12],
+        )
+
     def test_fm_volume_still_uses_cc7(self):
         track, _ = c.decode_track(bytes((0x07, 42, 0x21, 0x17)), 0, 0, "FM", {})
         self.assertIn((0, 1, b"\xb0\x07\x2a"), track.events)
