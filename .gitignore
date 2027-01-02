@@ -13,3 +13,6 @@
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Optional browser tool dependencies
+/cps1/voice-editor/node_modules/

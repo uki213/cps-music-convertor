@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YM2151 Voice Editor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">CPS-1 · OPTIONAL TOOL</p>
+        <h1>YM2151 Voice Editor</h1>
+        <p>音色を読み込んで、編集し、鍵盤で試聴できます。</p>
+      </div>
+      <div class="actions">
+        <label class="button secondary">音色を開く<input id="file" type="file" accept=".opm,.muc" hidden></label>
+        <button id="save" disabled>OPMで保存</button>
+      </div>
+    </header>
+
+    <div id="status" role="status" aria-live="polite">CPS-1コンバーターが出力した .opm または .muc ファイルを開いてください。</div>
+
+    <section class="panel">
+      <div class="section-title"><div><span class="step">01</span><h2>VOICE</h2></div><span id="file-name">ファイル未選択</span></div>
+      <div class="voice-row">
+        <label>音色 <select id="voice-select" disabled></select></label>
+        <label>音色名 <input id="voice-name" type="text" maxlength="80" disabled></label>
+      </div>
+      <div id="channel-controls" class="controls"></div>
+      <details>
+        <summary>LFO / ノイズ設定</summary>
+        <div id="lfo-controls" class="controls"></div>
+      </details>
+    </section>
+
+    <section class="panel">
+      <div class="section-title"><div><span class="step">02</span><h2>OPERATORS</h2></div><span>オペレーターを選択して調整</span></div>
+      <div id="operator-tabs" class="tabs" role="tablist" aria-label="オペレーター"></div>
+      <div id="operator-controls" class="controls"></div>
+    </section>
+
+    <section class="panel keyboard-panel">
+      <div class="section-title"><div><span class="step">03</span><h2>KEYBOARD</h2></div><button id="stop" class="secondary">すべての音を停止</button></div>
+      <p class="hint">鍵盤を押して試聴 · パソコンの A W S E D F T G Y H U J K キーでも演奏できます</p>
+      <div class="keyboard-scroll"><div id="keyboard" class="keyboard" aria-label="試聴用鍵盤"></div></div>
+    </section>
+    <footer>YM2151エミュレーションによる試聴です。実機と完全に同じ音になるとは限りません。</footer>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

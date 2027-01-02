@@ -1,0 +1,11 @@
+{
+  "name": "cps1-voice-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@datamoc/mwg-retro-audio": "0.7.1"
+  }
+}

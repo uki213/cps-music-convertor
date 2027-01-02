@@ -50,6 +50,30 @@ YM2151向けのOPM形式テキストも `cps1/voices/sf2ce.opm` に出力され�
 python .\cps1\convert_to_midi.py .\cps1\games\sf2ce.xml --opm-output .\exports\sf2ce.opm
 ```
 
+### ブラウザ音色エディタ（オプション）
+
+Node.js 20.19以降とPythonが必要です。初回のみ依存ライブラリをインストールし、
+ローカルサーバーを起動します。
+
+```powershell
+cd .\cps1\voice-editor
+npm install
+python -m http.server 8000 --bind 127.0.0.1
+```
+
+ブラウザで `http://127.0.0.1:8000/` を開き、「音色を開く」からコンバーターが
+生成した `.opm` または `.muc` を選択します。音色を選択し、各パラメーターを編集して
+画面下の鍵盤またはパソコンのキーで試聴できます。「OPMで保存」は編集した音色を
+含むライブラリ全体を別ファイルとしてダウンロードします。元ファイルは変更しません。
+作業を終えたらサーバーをCtrl+Cで停止してください。
+
+試聴には [@datamoc/mwg-retro-audio](https://github.com/datamoc/mwg-retro-audio)
+（MPL-2.0）のYM2151エミュレーターを使用します。実機との完全一致は保証されません。
+MUCOMからの読み込みでは形式にないDT2・AM・LFOを0にします。パンはYM2151の
+左・中央・右に近似され、ノイズはチャンネル8でのみ鳴ります。SLOTの変更は
+次の発鍵から反映されます。編集内容は保存するまでブラウザ上だけに保持されます。
+ファイルを直接開くのではなく、上記のローカルサーバーを使用してください。
+
 ## XMLとROM
 
 XMLの `<romlist>` には `archive` 属性のみを指定します。
