@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
 import sys
 import unittest
+import tempfile
+import struct
+import array
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import convert_to_midi as c
+import make_sf2
 
 
 class Cps1FormatCompatibilityTests(unittest.TestCase):
@@ -61,6 +66,46 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         pcm_notes = {1: 24, 2: 25, 7: 26, 11: 27}
         used = c.used_pcm_sample_indices(samples, pcm_notes, {2, 11})
         self.assertEqual(used, {1, 10})
+
+    def test_used_fm_programs_follow_notes_and_ignore_pcm(self):
+        track = c.Track("FM", 0)
+        track.add(0, 2, b"\x90\x3c\x7f")
+        track.add(3, 1, b"\xc0\x09")
+        track.add(6, 1, b"\xc0\x17")
+        track.add(6, 2, b"\x90\x3e\x7f")
+        track.add(9, 1, b"\xc0\x21")
+        pcm = c.Track("PCM", 9)
+        pcm.add(0, 1, b"\xc9\x07")
+        pcm.add(0, 2, b"\x99\x18\x7f")
+        self.assertEqual(c.used_fm_programs([track, pcm]), {0, 23})
+
+    def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
+        instruments = [bytes([index]) * 40 for index in range(24)]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            vm5, muc, opm, sf2 = (root / f"voices.{ext}" for ext in ("vm5", "muc", "opm", "sf2"))
+            with patch.object(c, "load_cps1_instruments", return_value=instruments):
+                self.assertEqual(c.write_vm5_library(b"", 0, vm5, "CPS1_V4.25", {2, 23}), 2)
+                self.assertEqual(c.write_mucom_library(b"", 0, "test", muc, "CPS1_V4.25", {2, 23}), 2)
+                self.assertEqual(c.write_opm_library(b"", 0, "test", opm, "CPS1_V4.25", {2, 23}), 2)
+            data = vm5.read_bytes()
+            self.assertEqual(struct.unpack_from(">I", data, 4)[0], len(data) - 8)
+            self.assertEqual(len(data), 8 + 2 * 55)
+            self.assertEqual([data[8 + i * 55 + 21] for i in range(2)], [2, 23])
+            self.assertIn("@2:{", muc.read_text())
+            self.assertIn("@23:{", muc.read_text())
+            parsed = make_sf2.parse_opm(opm)
+            self.assertEqual([item["number"] for item in parsed], [2, 23])
+            samples = [
+                {"name": str(number), "number": number, "data": array.array("h", [0] * 4),
+                 "rate": 44100, "root_key": 60}
+                for number in (2, 23)
+            ]
+            make_sf2.write_sf2(sf2, samples, ["two", "twentythree"], [], "test")
+            data = sf2.read_bytes()
+            phdr = data.index(b"phdr") + 8
+            self.assertEqual([struct.unpack_from("<H", data, phdr + 38 * i + 20)[0]
+                              for i in range(2)], [2, 23])
 
     def test_initial_sysex_keeps_note_timing(self):
         track = c.Track("test", 0)

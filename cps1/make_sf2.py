@@ -278,7 +278,7 @@ def _pad4(data: bytes) -> bytes:
 
 def write_sf2(
     path: Path,
-    fm_samples: list[dict],      # {name, data: array of h, rate, root_key}
+    fm_samples: list[dict],      # {name, number, data: array of h, rate, root_key}
     fm_names: list[str],         # preset names per FM program
     pcm_samples: list[dict],     # {note, data, rate}
     archive: str,
@@ -349,7 +349,7 @@ def write_sf2(
         phdr += struct.pack(
             "<20sHHHIii",
             name[:20].encode("ascii").ljust(20, b"\x00"),
-            idx,       # preset number = program (0-126)
+            fm_samples[idx]["number"],  # original MIDI program number
             0,         # bank 0 (GM MSB=0; the MIDI's CC32=1 is a sub-bank LSB)
             idx,       # preset bag index (cumulative zone offset, 0-based)
             0, 0, 0,   # library / genre / morph
@@ -551,13 +551,13 @@ def main() -> None:
         if all(op[5] == 0 and op[4] == 0 for op in program["operators"]):
             fm_names.append(name)
             fm_samples.append(
-                {"name": name[:16], "data": array.array("h", [0] * 4),
+                {"name": name[:16], "number": program["number"], "data": array.array("h", [0] * 4),
                  "rate": FM_SAMPLE_RATE, "root_key": 60}
             )
             continue
         data = render_fm(program, args.duration, FM_SAMPLE_RATE)
         fm_samples.append(
-            {"name": name[:16], "data": data,
+            {"name": name[:16], "number": program["number"], "data": data,
              "rate": FM_SAMPLE_RATE, "root_key": 60}
         )
         fm_names.append(name)

@@ -590,17 +590,46 @@ def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> 
     return instruments
 
 
-def write_vm5_library(code_rom: bytes, tables_offset: int, output_path: Path, version: str) -> int:
+def used_fm_programs(tracks: list[Track]) -> set[int]:
+    programs: set[int] = set()
+    for track in tracks:
+        if track.channel == 9:
+            continue
+        current_program = 0
+        for _tick, _priority, payload in sorted(track.events, key=lambda event: (event[0], event[1])):
+            status = payload[0] & 0xF0
+            if status == 0xC0:
+                current_program = payload[1]
+            elif status == 0x90 and payload[2] != 0:
+                programs.add(current_program)
+    return programs
+
+
+def selected_instruments(
+    code_rom: bytes, tables_offset: int, version: str, programs: set[int] | None
+) -> list[tuple[int, bytes]]:
+    instruments = load_cps1_instruments(code_rom, tables_offset, version)
+    selected = set(range(len(instruments))) if programs is None else programs
+    invalid = sorted(program for program in selected if not 0 <= program < len(instruments))
+    if invalid:
+        raise ValueError(f"YM2151 program numbers outside the instrument table: {invalid}")
+    return [
+        (program, instruments[program].ljust(CPS1_FM_INSTRUMENT_SIZE, b"\x00"))
+        for program in sorted(selected)
+    ]
+
+
+def write_vm5_library(
+    code_rom: bytes, tables_offset: int, output_path: Path, version: str,
+    programs_used: set[int] | None = None,
+) -> int:
     programs = bytearray()
-    for program, instrument in enumerate(load_cps1_instruments(code_rom, tables_offset, version)):
-        if len(instrument) < CPS1_FM_INSTRUMENT_SIZE:
-            # V2.00 records are 32 bytes; the 40-byte V4.25 layout's trailing
-            # fields (sustain/release) were not present, so zero-fill them.
-            instrument = instrument + b"\x00" * (CPS1_FM_INSTRUMENT_SIZE - len(instrument))
+    instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
+    for program, instrument in instruments:
         programs.extend(convert_cps1_fm_instrument(instrument, program))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"VOM5" + struct.pack(">I", len(programs)) + programs)
-    return VM5_PROGRAM_COUNT
+    return len(instruments)
 
 
 def convert_cps1_instrument_to_mucom(instrument: bytes, program: int, archive: str) -> str:
@@ -638,17 +667,13 @@ def convert_cps1_instrument_to_mucom(instrument: bytes, program: int, archive: s
 
 
 def write_mucom_library(
-    code_rom: bytes, tables_offset: int, archive: str, output_path: Path, version: str
+    code_rom: bytes, tables_offset: int, archive: str, output_path: Path, version: str,
+    programs_used: set[int] | None = None,
 ) -> int:
-    instruments = load_cps1_instruments(code_rom, tables_offset, version)
-    if instruments and len(instruments[0]) < CPS1_FM_INSTRUMENT_SIZE:
-        instruments = [
-            instrument + b"\x00" * (CPS1_FM_INSTRUMENT_SIZE - len(instrument))
-            for instrument in instruments
-        ]
+    instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
     entries = [
         convert_cps1_instrument_to_mucom(instrument, program, archive)
-        for program, instrument in enumerate(instruments)
+        for program, instrument in instruments
     ]
     text = (
         "; CPS-1 YM2151 voices exported in MUCOM tone-definition syntax.\n"
@@ -658,7 +683,7 @@ def write_mucom_library(
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding="ascii", newline="\r\n")
-    return VM5_PROGRAM_COUNT
+    return len(instruments)
 
 
 def convert_cps1_instrument_to_opm(instrument: bytes, program: int, archive: str) -> str:
@@ -697,17 +722,13 @@ def convert_cps1_instrument_to_opm(instrument: bytes, program: int, archive: str
 
 
 def write_opm_library(
-    code_rom: bytes, tables_offset: int, archive: str, output_path: Path, version: str
+    code_rom: bytes, tables_offset: int, archive: str, output_path: Path, version: str,
+    programs_used: set[int] | None = None,
 ) -> int:
-    instruments = load_cps1_instruments(code_rom, tables_offset, version)
-    if instruments and len(instruments[0]) < CPS1_FM_INSTRUMENT_SIZE:
-        instruments = [
-            instrument + b"\x00" * (CPS1_FM_INSTRUMENT_SIZE - len(instrument))
-            for instrument in instruments
-        ]
+    instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
     entries = [
         convert_cps1_instrument_to_opm(instrument, program, archive)
-        for program, instrument in enumerate(instruments)
+        for program, instrument in instruments
     ]
     text = (
         "// YM2151 OPM instrument definitions exported from CPS-1 ROM data.\n"
@@ -718,7 +739,7 @@ def write_opm_library(
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding="ascii", newline="\r\n")
-    return VM5_PROGRAM_COUNT
+    return len(instruments)
 
 
 def signed_byte(value: int) -> int:
@@ -1547,6 +1568,12 @@ def convert_game(
     if not decoded:
         raise ValueError(f"0x{tables:x} explained no titles")
 
+    fm_programs: set[int] = set()
+    for _code, _title, tracks, _tempos in decoded:
+        fm_programs.update(used_fm_programs(tracks))
+    if any(program >= VM5_PROGRAM_COUNT for program in fm_programs):
+        raise ValueError("YM2151 program 127 is outside the supported voice table")
+
     used_sample_indices = used_pcm_sample_indices(
         pcm_samples,
         pcm_notes_by_program,
@@ -1566,19 +1593,19 @@ def convert_game(
     print(f"Using CPS-1 tables offset 0x{tables:x} ({len(decoded)} sequences)")
     voice_path = vm5_output or BASE_DIR / "voices" / f"{game.archive}.vm5"
     try:
-        program_count = write_vm5_library(data, tables, voice_path, game.version)
+        program_count = write_vm5_library(data, tables, voice_path, game.version, fm_programs)
         print(f"Wrote {program_count} YM2151 programs to {voice_path}")
     except ValueError as exc:
         print(f"Skipping VM5 voice export: {exc}")
     muc_path = muc_output or BASE_DIR / "voices" / f"{game.archive}.muc"
     try:
-        muc_count = write_mucom_library(data, tables, game.archive, muc_path, game.version)
+        muc_count = write_mucom_library(data, tables, game.archive, muc_path, game.version, fm_programs)
         print(f"Wrote {muc_count} MUCOM YM2151 voice definitions to {muc_path}")
     except ValueError as exc:
         print(f"Skipping MUCOM voice export: {exc}")
     opm_path = opm_output or BASE_DIR / "voices" / f"{game.archive}.opm"
     try:
-        opm_count = write_opm_library(data, tables, game.archive, opm_path, game.version)
+        opm_count = write_opm_library(data, tables, game.archive, opm_path, game.version, fm_programs)
         print(f"Wrote {opm_count} YM2151 OPM voice definitions to {opm_path}")
     except ValueError as exc:
         print(f"Skipping OPM voice export: {exc}")
