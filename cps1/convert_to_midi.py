@@ -25,7 +25,7 @@ PCM_SAMPLE_RATE = 7576
 PCM_NOTE_BASE = 24
 CPS1_FM_INSTRUMENT_SIZE = 40
 VM5_PROGRAM_COUNT = 127
-VM5_ALGORITHM_MAP = (4, 3, 5, 6, 5, 7, 7, 2)
+VM5_ALGORITHM_MAP = (4, 3, 3, 6, 5, 7, 7, 2)
 FM_BANK_MSB = 124
 FM_BANK_LSB = 2
 PCM_BANK_MSB = 125
@@ -460,20 +460,32 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
     algorithm = instrument[5] & 0x07
     vm5_algorithm = VM5_ALGORITHM_MAP[algorithm]
     feedback = instrument[5] >> 3 & 0x07
+    # CPS-1 data uses YM2151 register order (0, 2, 1, 3).
+    if algorithm in (0, 2, 4):
+        operator_order = (0, 2, 1, 3)
+        algorithm_matches = True
+    elif algorithm in (3, 6) and feedback == 0:
+        operator_order = (1, 0, 2, 3)
+        vm5_algorithm = 3 if algorithm == 3 else 7
+        algorithm_matches = True
+    else:
+        operator_order = (0, 1, 2, 3)
+        algorithm_matches = algorithm == 7
     lfo_enabled = bool(instrument[1] & 0x80)
     lfo_rate = round(instrument[2] * 3 / 255) if lfo_enabled else 0
     pitch_depth = round((instrument[6] >> 4) * 3 / 15) if lfo_enabled else 0
     amplitude_depth = instrument[6] & 0x03 if lfo_enabled else 0
 
-    name = f"SF2CE {program:03d}".encode("ascii")[:16].ljust(16, b"\x00")
+    suffix = "" if algorithm_matches else " *"
+    name = f"@{program:03d}{suffix}".encode("ascii").ljust(16, b"\x00")
     result = bytearray(
         struct.pack(
             ">H16s6B",
             0,
             name,
             0,
-            0,
-            0,
+            FM_BANK_MSB,
+            FM_BANK_LSB,
             program,
             0,
             0,
@@ -481,7 +493,7 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
     )
     result.extend((0, 0x79, (lfo_rate << 6) | vm5_algorithm))
 
-    for operator in range(4):
+    for vm5_operator, operator in enumerate(operator_order):
         dt_multiplier = instrument[20 + operator]
         key_attack = instrument[24 + operator]
         am_decay = instrument[28 + operator]
@@ -491,9 +503,10 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
         attenuation = cps1_operator_attenuation(instrument, operator)
         total_level = min(63, round(attenuation / 2))
         key_scale = key_attack >> 6
-        attack = (key_attack & 0x1F) >> 1
-        decay = (am_decay & 0x1F) >> 1
-        sustain_rate = (dt2_sustain & 0x1F) >> 1
+        # A nonzero source rate must not become the stopped MA-5 rate.
+        attack = max(1, (key_attack & 0x1F) >> 1) if key_attack & 0x1F else 0
+        decay = max(1, (am_decay & 0x1F) >> 1) if am_decay & 0x1F else 0
+        sustain_rate = max(1, (dt2_sustain & 0x1F) >> 1) if dt2_sustain & 0x1F else 0
         release = sustain_release & 0x0F
         sustain_level = sustain_release >> 4
         amplitude_enabled = lfo_enabled and bool(am_decay & 0x80)
@@ -510,7 +523,7 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
                 | (pitch_depth << 1)
                 | (1 if vibrato_enabled else 0),
                 ((dt_multiplier & 0x0F) << 4) | (dt_multiplier >> 4 & 0x07),
-                feedback if operator == 0 else 0,
+                feedback if vm5_operator == 0 else 0,
             )
         )
     return bytes(result)

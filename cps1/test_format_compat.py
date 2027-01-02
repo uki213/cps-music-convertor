@@ -79,6 +79,67 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         pcm.add(0, 2, b"\x99\x18\x7f")
         self.assertEqual(c.used_fm_programs([track, pcm]), {0, 23})
 
+    def test_vm5_bank_and_names_identify_mismatched_algorithms(self):
+        ym_routes = (
+            ({(0, 2), (2, 1), (1, 3)}, {3}),
+            ({(0, 1), (2, 1), (1, 3)}, {3}),
+            ({(2, 1), (0, 3), (1, 3)}, {3}),
+            ({(0, 2), (2, 3), (1, 3)}, {3}),
+            ({(0, 2), (1, 3)}, {2, 3}),
+            ({(0, 2), (0, 1), (0, 3)}, {1, 2, 3}),
+            ({(0, 2)}, {1, 2, 3}),
+            (set(), {0, 1, 2, 3}),
+        )
+        vm_routes = {
+            2: (set(), {0, 1, 2, 3}),
+            3: ({(1, 2), (0, 3), (2, 3)}, {3}),
+            4: ({(0, 1), (1, 2), (2, 3)}, {3}),
+            5: ({(0, 1), (2, 3)}, {1, 3}),
+            6: ({(1, 2), (2, 3)}, {0, 3}),
+            7: ({(1, 2)}, {0, 2, 3}),
+        }
+        for algorithm in range(8):
+            for feedback in (0, 5):
+                with self.subTest(algorithm=algorithm, feedback=feedback):
+                    instrument = bytearray(40)
+                    instrument[5] = algorithm | feedback << 3
+                    instrument[20:24] = bytes((1, 2, 3, 4))
+                    record = c.convert_cps1_fm_instrument(bytes(instrument), 23)
+                    order = [record[27 + i * 7 + 5] >> 4 for i in range(4)]
+                    self.assertEqual(sorted(order), [1, 2, 3, 4])
+                    order = [value - 1 for value in order]
+                    edges, outputs = vm_routes[record[26] & 7]
+                    routes_match = (
+                        ({(order[a], order[b]) for a, b in edges},
+                         {order[op] for op in outputs}) == ym_routes[algorithm]
+                        and (feedback == 0 or order[0] == 0)
+                    )
+                    self.assertEqual(routes_match, algorithm in (0, 2, 4, 7)
+                                     or (algorithm in (3, 6) and feedback == 0))
+                    name = record[2:18].split(b"\x00", 1)[0].decode("ascii")
+                    self.assertEqual(name, "@023" if routes_match else "@023 *")
+                    self.assertEqual(record[27 + 6] & 7, feedback)
+                    self.assertEqual([record[27 + i * 7 + 6] & 7 for i in range(1, 4)],
+                                     [0, 0, 0])
+                    self.assertEqual(tuple(record[19:22]), (124, 2, 23))
+
+    def test_vm5_envelope_rate_scaling_and_detune(self):
+        for rate in (0, 1, 2, 15, 16, 30, 31):
+            with self.subTest(rate=rate):
+                instrument = bytearray(40)
+                instrument[5] = 7
+                instrument[20] = 0x57
+                instrument[24] = rate
+                instrument[28] = rate
+                instrument[32] = rate
+                instrument[36] = 0xAB
+                record = c.convert_cps1_fm_instrument(bytes(instrument), 0)
+                op = record[27:34]
+                expected_rate = max(1, rate // 2) if rate else 0
+                self.assertEqual((op[2] >> 4, op[1] & 15, op[0] >> 4),
+                                 (expected_rate, expected_rate, expected_rate))
+                self.assertEqual((op[1] >> 4, op[2] & 15, op[5]), (11, 10, 0x75))
+
     def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
         instruments = [bytes([index]) * 40 for index in range(24)]
         with tempfile.TemporaryDirectory() as temp_dir:
