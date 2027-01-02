@@ -1,4 +1,5 @@
-import { parseOpm, parseMuc, serializeOpm, operatorNames, operatorFields, channelFields, lfoFields } from './voices.js';
+import { parseOpm, parseMuc, serializeOpm, operatorFields, channelFields, lfoFields } from './voices.js';
+import { renderAlgorithm, operatorDisplayOrder, operatorDisplayNames } from './algorithm.js';
 
 const $ = (id) => document.getElementById(id);
 let voices = [];
@@ -57,14 +58,24 @@ function controls(container, fields, values, onChange) {
 function renderTabs() {
   const tabs = $('operator-tabs');
   tabs.replaceChildren();
-  operatorNames.forEach((name, i) => {
+  operatorDisplayOrder.forEach((i) => {
     const tab = document.createElement('button');
-    tab.textContent = name;
+    tab.textContent = operatorDisplayNames[i];
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', String(i === operator));
-    tab.addEventListener('click', () => { operator = i; renderTabs(); renderOperator(); });
+    tab.addEventListener('click', () => { operator = i; renderTabs(); renderOperator(); updateDiagram(); });
     tabs.append(tab);
   });
+}
+
+function updateDiagram() {
+  const voice = voices[current];
+  renderAlgorithm($('algorithm-diagram'), voice.ch[2], voice.ch[1], operator);
+}
+
+function updateChannel() {
+  updateDiagram();
+  updateAudio();
 }
 
 function renderOperator() {
@@ -75,8 +86,9 @@ function renderVoice() {
   const voice = voices[current];
   $('voice-name').value = voice.name;
   $('voice-select').value = String(current);
-  controls($('channel-controls'), channelFields, voice.ch, updateAudio);
+  controls($('channel-controls'), channelFields, voice.ch, updateChannel);
   controls($('lfo-controls'), lfoFields, voice.lfo, updateAudio);
+  updateDiagram();
   renderTabs();
   renderOperator();
   updateAudio();

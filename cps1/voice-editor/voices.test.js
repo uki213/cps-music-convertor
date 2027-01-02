@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Ym2151 } from '@datamoc/mwg-retro-audio/chips/Ym2151';
 import { parseOpm, parseMuc, serializeOpm } from './voices.js';
 import { VoiceSynth } from './synth.js';
+import { algorithms, operatorDisplayOrder, operatorDisplayNames } from './algorithm.js';
 
 const opm = `// CPS-1 output
 @:5 Example 005
@@ -22,6 +23,24 @@ const muc = `; CPS-1 output
    31, 17, 0, 3, 2, 40, 1, 5, 3,"Example 005"}
 `;
 
+test('all eight diagrams match the YM2151 operator routes and carriers', () => {
+  const expected = [
+    [[[0, 2], [2, 1], [1, 3]], [3]],
+    [[[0, 1], [2, 1], [1, 3]], [3]],
+    [[[2, 1], [0, 3], [1, 3]], [3]],
+    [[[0, 2], [2, 3], [1, 3]], [3]],
+    [[[0, 2], [1, 3]], [2, 3]],
+    [[[0, 2], [0, 1], [0, 3]], [2, 1, 3]],
+    [[[0, 2]], [2, 1, 3]],
+    [[], [0, 2, 1, 3]],
+  ];
+  assert.equal(algorithms.length, 8);
+  algorithms.forEach(({ edges, outputs, positions }, index) => {
+    assert.deepEqual([edges, outputs], expected[index]);
+    assert.equal(new Set(positions.map((point) => point.join(','))).size, 4);
+  });
+});
+
 test('OPM preserves all fields across an edited library round trip', () => {
   const voices = parseOpm(opm);
   voices[0].ops[2][9] = 3;
@@ -29,6 +48,17 @@ test('OPM preserves all fields across an edited library round trip', () => {
   assert.deepEqual(parseOpm(serializeOpm(voices)), voices);
   voices[0].name = '';
   assert.deepEqual(parseOpm(serializeOpm(voices)), voices);
+});
+
+test('operator labels select the correct OPM fields without changing the file format', () => {
+  const voice = parseOpm(opm)[0];
+  assert.deepEqual(operatorDisplayOrder.map((i) => operatorDisplayNames[i]), ['OP1', 'OP2', 'OP3', 'OP4']);
+  assert.deepEqual(operatorDisplayOrder.map((i) => voice.ops[i][5]), [10, 30, 20, 40]);
+  voice.ops[operatorDisplayOrder[1]][5] = 77;
+  const saved = serializeOpm([voice]);
+  assert.match(saved, /^C1: 31 17 0 3 2 77 /m);
+  assert.match(saved, /^M2: 31 17 0 3 2 20 /m);
+  assert.deepEqual(parseOpm(saved)[0], voice);
 });
 
 test('MUCOM imports operator order and uses neutral missing parameters', () => {
