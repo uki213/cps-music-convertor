@@ -1,0 +1,106 @@
+	<game>
+		<name>[CPS-1] Pnickies (ぷにっきいず) (YM2151+MSM6295)</name>
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>
+		<options>
+			<option name="pcm_mix" value="0x3c"/>
+		</options>
+		<romlist archive="pnickj">
+			<rom type="code" offset="0x00000">pnij_17.13b</rom>
+			<rom type="pcm" offset="0x00000">pnij_24.12c</rom>
+			<rom type="pcm" offset="0x20000">pnij_25.13c</rom>
+		</romlist>
+		<titlelist>
+			<title code="0x01">Credit</title> 
+			<title code="0x28">Theme 1 (1-player Mode)</title>
+			<title code="0x40">Completed</title>
+			<title code="0x42">Credit</title>
+			<title code="0x43">Result</title>
+			<title code="0x25">Theme 2 (VS Mode)</title>
+			<title code="0x4b">Win</title>
+			<title code="0x47">Game Over</title>
+			<title code="0x20">BGM #20</title>
+			<title code="0x21">BGM #21</title>
+			<title code="0x22">BGM #22</title>
+			<title code="0x23">BGM #23</title>
+			<title code="0x24">BGM #24</title>
+			<title code="0x26">BGM #26</title>
+			<title code="0x27">BGM #27</title>
+			<title code="0x29">BGM #29</title>
+			<title code="0x2a">BGM #2a</title>
+			<title code="0x2b">BGM #2b</title>
+			<title code="0x2c">BGM #2c</title>
+			<title code="0x2d">BGM #2d</title>
+			<title code="0x2e">BGM #2e</title>
+			<title code="0x2f">BGM #2f</title>
+			<title code="0x30">BGM #30</title>
+			<title code="0x31">BGM #31</title>
+			<title code="0x32">BGM #32</title>
+			<title code="0x33">BGM #33</title>
+			<title code="0x34">BGM #34</title>
+			<title code="0x35">BGM #35</title>
+			<title code="0x36">BGM #36</title>
+			<title code="0x37">BGM #37</title>
+			<title code="0x38">BGM #38</title>
+			<title code="0x39">BGM #39</title>
+			<title code="0x3a">BGM #3a</title>
+			<title code="0x3b">BGM #3b</title>
+			<title code="0x3c">BGM #3c</title>
+			<title code="0x3d">BGM #3d</title>
+			<title code="0x3e">BGM #3e</title>
+			<title code="0x3f">BGM #3f</title>
+			<title code="0x41">BGM #41</title>
+			<title code="0x44">BGM #44</title>
+			<title code="0x45">BGM #45</title>
+			<title code="0x46">BGM #46</title>
+			<title code="0x48">BGM #48</title>
+			<title code="0x49">BGM #49</title>
+			<title code="0x4a">BGM #4a</title>
+			<title code="0x50">Voice #50</title>
+			<title code="0x51">Voice #51</title>
+			<title code="0x52">Voice #52</title>
+			<title code="0x53">Voice #53</title>
+			<title code="0x54">Voice #54</title>
+			<title code="0x55">Voice #55</title>
+			<title code="0x56">Voice #56</title>
+			<title code="0x57">Voice #57</title>
+			<title code="0x58">Voice #58</title>
+			<title code="0x59">Voice #59</title>
+			<title code="0x5a">Voice #5a</title>
+			<title code="0x5b">Voice #5b</title>
+			<title code="0x5c">Voice #5c</title>
+			<title code="0x5d">Voice #5d</title>
+			<title code="0x60">Voice #60</title>
+			<title code="0x61">Voice #61</title>
+			<title code="0x62">Voice #62</title>
+			<title code="0x63">Voice #63</title>
+			<title code="0x64">Voice #64</title>
+			<title code="0x65">Voice #65</title>
+			<title code="0x66">Voice #66</title>
+			<title code="0x67">Voice #67</title>
+			<title code="0x02">SFX #02</title>
+			<title code="0x03">SFX #03</title>
+			<title code="0x04">SFX #04</title>
+			<title code="0x05">SFX #05</title>
+			<title code="0x06">SFX #06</title>
+			<title code="0x07">SFX #07</title>
+			<title code="0x08">SFX #08</title>
+			<title code="0x09">SFX #09</title>
+			<title code="0x0a">SFX #0a</title>
+			<title code="0x0b">SFX #0b</title>
+			<title code="0x0c">SFX #0c</title>
+			<title code="0x0d">SFX #0d</title>
+			<title code="0x0e">SFX #0e</title>
+			<title code="0x0f">SFX #0f</title>
+			<title code="0x10">SFX #10</title>
+			<title code="0x11">SFX #11</title>
+			<title code="0x12">SFX #12</title>
+			<title code="0x13">SFX #13</title>
+			<title code="0x14">SFX #14</title>
+			<title code="0x15">SFX #15</title>
+			<title code="0x16">SFX #16</title>
+			<title code="0x17">SFX #17</title>
+			<title code="0x5e">SFX #5e</title>
+			<title code="0x5f">SFX #5f</title>
+		</titlelist>
+	</game>

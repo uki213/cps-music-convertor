@@ -1,0 +1,48 @@
+	<game> 
+		<name>[CPS-1] Pokonyan Balloon (ポコニャン！バルーン) (YM2151+MSM6295)</name> 		
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>	
+		<romlist archive = "pokonyan"> 
+			<rom type = "code" offset = "0x00000">xmqq-13b.bin</rom> 
+			<rom type = "pcm" offset = "0x00000">xmqq-12c.bin</rom> 
+			<rom type = "pcm" offset = "0x20000">xmqq-13c.bin</rom> 
+		</romlist> 
+		<titlelist> 
+			<range min="0x01" max="0x03" extcode="1">BGM %02x</range>
+			<title code="0x2a">ポコニャン、旅行に連れてって</title>
+			<title code="0x2b">分かったニャン！</title>
+			<title code="0x2c">ぽんぽこぽんの　へんぽこりんのニャン！</title>
+			<title code="0x2d">しゅっぱーつ</title>
+			<title code="0x2e">レッツゴー</title>
+			<title code="0x2f">見て見てポコニャン</title>
+			<title code="0x30">うわー凄いニャン！</title>
+			<title code="0x31">楽しかったね、ポコニャン</title>
+			<title code="0x32">ポコニャン！</title>
+			<title code="0x33">ポコニャンスロットだニャン！</title>
+			<title code="0x34">ニャニャーン！</title>
+			<title code="0x35">誰かニャン？</title>
+			<title code="0x36">カードを取ってニャン！</title>
+			<title code="0x37">景品を取ってニャン！</title>
+			<title code="0x38">また一緒に乗ろうニャン！</title>
+			<title code="0x39">お・わ・り！</title>
+			<title code="0x3a">ポコニャン！バルーン（ハモリ）</title>
+			<title code="0x3b">ポコニャン！バルーン（ポコニャン）</title>
+			<title code="0x3c">ポコニャン！バルーン（木の葉ミキ）</title>
+			<title code="0x3d">１００円を入れてね！</title>
+			<title code="0x3e">２００円を入れてね！</title>
+			<title code="0x3f">３００円を入れてね！</title>
+			<title code="0x40">４００円を入れてね！</title>
+			<title code="0x41">お金を入れてね！</title>
+			<title code="0x42">トラブルです</title>
+			<title code="0x43">お店の人を呼んでね！</title>
+			<title code="0x44">お店の人を呼んで下さい！</title>
+			<title code="0x45">ポコニャンニャン！</title>
+			<title code="0x47">ミキちゃんだニャン！</title>
+			<title code="0x49">秀作くんだニャン！</title>
+			<title code="0x4a">やったー</title>
+			<title code="0x4b">やったニャン！</title>
+			<title code="0x4c">いい天気だニャーン！</title>
+			<range min="0x20" max="0x29" extcode="0">SE %02x</range>
+			<title code="0x4d">SE 0b</title>
+		</titlelist> 
+	</game>

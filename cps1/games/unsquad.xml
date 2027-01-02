@@ -1,0 +1,93 @@
+	<game>
+		<name>[CPS-1] U.N. Squadron (エリア８８) (YM2151+MSM6295)</name>
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>
+		<options>
+			<option name="pcm_mix" value="0x3c"/>
+		</options>
+		<romlist archive="unsquad">
+			<rom type="code" offset="0x00000">ar_09.12b</rom>
+			<rom type="pcm" offset="0x00000">ar_18.11c</rom>
+		</romlist>
+		<titlelist>
+			<title code="0x00">Credit</title>
+			<title code="0x01">Player Select</title>
+			<title code="0x02">Shop</title>
+			<title code="0x04">Oil Refinery (油田基地) [Round 1]</title>
+			<title code="0x0f">Ground Attack (地上戦) [Boss 1]</title>
+			<title code="0x13">Round Clear</title>
+			<title code="0x05">Thundercloud (雷雲) [Round 2]</title>
+			<title code="0x0e">Aerial Combat (空中戦) [Boss 2]</title>
+			<title code="0x06">Forest Fortress (森林要塞) [Round 3]</title>
+			<title code="0x12">Fortress (要塞) [Boss 3]</title>
+			<title code="0x09">Desert (砂漠) [Round 4]</title>
+			<title code="0x11">Ground Carrier (地上空母) [Boss 4]</title>
+			<title code="0x08">Canyon (渓谷) [Round 5]</title>
+			<title code="0x19">Emergency</title>
+			<title code="0x17">Special Round</title>
+			<title code="0x18">Cave (洞窟) [Round 6]</title>
+			<title code="0x0a">Rise (上昇) [Round 7]</title>
+			<title code="0x0b">Sea (海上) [Round 8]</title>
+			<title code="0x10">Battleship (戦艦) [Boss 5]</title>
+			<title code="0x03">Game Over</title>
+			<title code="0x0c">Armory (兵器工場) [Round 9]</title>
+			<title code="0x0d">Final Attack (最終戦) [Round 10]</title>
+			<title code="0x15">Last Round Clear</title>
+			<title code="0x16">Ending &amp; Staff Roll</title>
+			<title code="0x14">Last Ranking</title>
+			<title code="0x07">Oil Refinery CD Version (未使用 CD Version)</title>
+			<title code="0x20">SFX #20</title>
+			<title code="0x21">SFX #21</title>
+			<title code="0x22">SFX #22</title>
+			<title code="0x23">SFX #23</title>
+			<title code="0x24">SFX #24</title>
+			<title code="0x25">SFX #25</title>
+			<title code="0x26">SFX #26</title>
+			<title code="0x27">SFX #27</title>
+			<title code="0x28">SFX #28</title>
+			<title code="0x29">SFX #29</title>
+			<title code="0x2a">SFX #2a</title>
+			<title code="0x2b">SFX #2b</title>
+			<title code="0x2c">SFX #2c</title>
+			<title code="0x2d">SFX #2d</title>
+			<title code="0x2e">SFX #2e</title>
+			<title code="0x2f">SFX #2f</title>
+			<title code="0x30">SFX #30</title>
+			<title code="0x31">SFX #31</title>
+			<title code="0x32">SFX #32</title>
+			<title code="0x33">SFX #33</title>
+			<title code="0x34">SFX #34</title>
+			<title code="0x35">SFX #35</title>
+			<title code="0x36">SFX #36</title>
+			<title code="0x37">SFX #37</title>
+			<title code="0x38">SFX #38</title>
+			<title code="0x39">SFX #39</title>
+			<title code="0x3a">SFX #3a</title>
+			<title code="0x3b">SFX #3b</title>
+			<title code="0x3c">SFX #3c</title>
+			<title code="0x3d">SFX #3d</title>
+			<title code="0x3e">SFX #3e</title>
+			<title code="0x3f">SFX #3f</title>
+			<title code="0x40">SFX #40</title>
+			<title code="0x41">SFX #41</title>
+			<title code="0x81">SFX #81</title>
+			<title code="0x82">SFX #82</title>
+			<title code="0x83">SFX #83</title>
+			<title code="0x84">SFX #84</title>
+			<title code="0x85">SFX #85</title>
+			<title code="0x86">SFX #86</title>
+			<title code="0x87">SFX #87</title>
+			<title code="0x88">SFX #88</title>
+			<title code="0x89">SFX #89</title>
+			<title code="0x8a">SFX #8a</title>
+			<title code="0x8b">SFX #8b</title>
+			<title code="0x8c">SFX #8c</title>
+			<title code="0x8d">SFX #8d</title>
+			<title code="0x8e">SFX #8e</title>
+			<title code="0x8f">SFX #8f</title>
+			<title code="0x90">SFX #90</title>
+			<title code="0x91">SFX #91</title>
+			<title code="0x92">SFX #92</title>
+			<title code="0x93">SFX #93</title>
+		</titlelist>
+	</game>

@@ -1,0 +1,110 @@
+	<game>
+		<name>[CPS-1] Pang! 3 (パン！3 -怪盗たちの華麗な午後-) (YM2151+MSM6295)</name>
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>
+		<options>
+			<option name="pcm_mix" value="0x3c"/>
+		</options>
+		<romlist archive="pang3">
+			<rom type="code" offset="0x00000">pa3_11.11f</rom>
+			<rom type="pcm" offset="0x00000">pa3_05.10d</rom>
+			<rom type="pcm" offset="0x20000">pa3_06.11d</rom>
+		</romlist>
+		<titlelist>
+			<title code="0x02">BGM #02</title>
+			<title code="0x03">BGM #03</title>
+			<title code="0x04">BGM #04</title>
+			<title code="0x05">BGM #05</title>
+			<title code="0x06">BGM #06</title>
+			<title code="0x08">BGM #08</title>
+			<title code="0x09">BGM #09</title>
+			<title code="0x0a">BGM #0a</title>
+			<title code="0x0c">BGM #0c</title>
+			<title code="0x0d">BGM #0d</title>
+			<title code="0x10">BGM #10</title>
+			<title code="0x11">BGM #11</title>
+			<title code="0x12">BGM #12</title>
+			<title code="0x13">BGM #13</title>
+			<title code="0x14">BGM #14</title>
+			<title code="0x15">BGM #15</title>
+			<title code="0x61">Voice #61</title>
+			<title code="0x62">Voice #62</title>
+			<title code="0x63">Voice #63</title>
+			<title code="0x64">Voice #64</title>
+			<title code="0x65">Voice #65</title>
+			<title code="0x66">Voice #66</title>
+			<title code="0x67">Voice #67</title>
+			<title code="0x69">Voice #69</title>
+			<title code="0x6a">Voice #6a</title>
+			<title code="0x6b">Voice #6b</title>
+			<title code="0x6c">Voice #6c</title>
+			<title code="0x6d">Voice #6d</title>
+			<title code="0x6e">Voice #6e</title>
+			<title code="0x6f">Voice #6f</title>
+			<title code="0x70">Voice #70</title>
+			<title code="0x71">Voice #71</title>
+			<title code="0x72">Voice #72</title>
+			<title code="0x73">Voice #73</title>
+			<title code="0x74">Voice #74</title>
+			<title code="0x75">Voice #75</title>
+			<title code="0x76">Voice #76</title>
+			<title code="0x77">Voice #77</title>
+			<title code="0x78">Voice #78</title>
+			<title code="0x79">Voice #79</title>
+			<title code="0x7a">Voice #7a</title>
+			<title code="0x7b">Voice #7b</title>
+			<title code="0x7c">Voice #7c</title>
+			<title code="0x7d">Voice #7d</title>
+			<title code="0x7e">Voice #7e</title>
+			<title code="0x80">Voice #80</title>
+			<title code="0x81">Voice #81</title>
+			<title code="0x82">Voice #82</title>
+			<title code="0x83">Voice #83</title>
+			<title code="0x85">Voice #85</title>
+			<title code="0x86">Voice #86</title>
+			<title code="0x30">SFX #30</title>
+			<title code="0x31">SFX #31</title>
+			<title code="0x32">SFX #32</title>
+			<title code="0x33">SFX #33</title>
+			<title code="0x34">SFX #34</title>
+			<title code="0x35">SFX #35</title>
+			<title code="0x36">SFX #36</title>
+			<title code="0x37">SFX #37</title>
+			<title code="0x38">SFX #38</title>
+			<title code="0x39">SFX #39</title>
+			<title code="0x3b">SFX #3b</title>
+			<title code="0x3c">SFX #3c</title>
+			<title code="0x3d">SFX #3d</title>
+			<title code="0x3e">SFX #3e</title>
+			<title code="0x3f">SFX #3f</title>
+			<title code="0x40">SFX #40</title>
+			<title code="0x41">SFX #41</title>
+			<title code="0x42">SFX #42</title>
+			<title code="0x43">SFX #43</title>
+			<title code="0x44">SFX #44</title>
+			<title code="0x45">SFX #45</title>
+			<title code="0x46">SFX #46</title>
+			<title code="0x47">SFX #47</title>
+			<title code="0x48">SFX #48</title>
+			<title code="0x49">SFX #49</title>
+			<title code="0x4a">SFX #4a</title>
+			<title code="0x4b">SFX #4b</title>
+			<title code="0x4c">SFX #4c</title>
+			<title code="0x4d">SFX #4d</title>
+			<title code="0x4e">SFX #4e</title>
+			<title code="0x4f">SFX #4f</title>
+			<title code="0x50">SFX #50</title>
+			<title code="0x51">SFX #51</title>
+			<title code="0x52">SFX #52</title>
+			<title code="0x54">SFX #54</title>
+			<title code="0x55">SFX #55</title>
+			<title code="0x56">SFX #56</title>
+			<title code="0x57">SFX #57</title>
+			<title code="0x58">SFX #58</title>
+			<title code="0x59">SFX #59</title>
+			<title code="0x5a">SFX #5a</title>
+			<title code="0x5b">SFX #5b</title>
+			<title code="0x5c">SFX #5c</title>
+			<title code="0x87">SFX #87</title>
+		</titlelist>
+	</game>

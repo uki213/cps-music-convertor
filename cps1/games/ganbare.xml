@@ -1,0 +1,17 @@
+	<game>
+		<name>[CPS-1] Ganbare! Marine Kun (YM2151+MSM6295)</name>
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>
+		<options>
+			<option name="pcm_mix" value="0x3c"/>
+		</options>
+		<romlist archive="ganbare">
+			<rom type="code" offset="0x00000">mrnj_09.12a</rom>
+			<rom type="pcm" offset="0x00000">mrnj_18.11c</rom>
+			<rom type="pcm" offset="0x20000">mrnj_19.12c</rom>
+		</romlist>
+		<titlelist>
+			<range min="0x01" max="0x06" extcode="1">BGM #%02x</range>
+			<range min="0x21" max="0x45" extcode="1">SFX/Voice #%02x</range>
+		</titlelist>
+	</game>

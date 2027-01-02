@@ -1,0 +1,96 @@
+	<game>
+		<name>[CPS-1] Ken Sei Mogura - Street Fighter II (拳聖土竜) (YM2151+MSM6295)</name>
+		<driver type="cps1">capcom</driver>
+		<driveralias type="ARCADE">Capcom</driveralias>
+		<options>
+			<option name="opm_mix" value="0x150"/>
+			<option name="pcm_mix" value="0x95"/>
+		</options>
+		<romlist archive="kenseim">
+			<rom type="code" offset="0x00000">knm_09.12a</rom>
+			<rom type="pcm" offset="0x00000">knm_18.11c</rom>
+			<rom type="pcm" offset="0x20000">knm_19.12c</rom>
+		</romlist>
+		<titlelist>
+			<title code="0x0a">タイトルデモ</title>
+			<title code="0x04">プレイヤーセレクト</title>
+			<title code="0x05">V.S.画面</title>
+			<title code="0x01">日本（リュウ）</title>
+			<title code="0x0b">ピンチ（リュウ）</title>
+			<title code="0x02">中国（春麗）</title>
+			<title code="0x0c">ピンチ（春麗）</title>
+			<title code="0x07">途中参加ファンファーレ</title>
+			<title code="0x09">ボーナスステージ</title>
+			<title code="0x03">タイ（ベガ）</title>
+			<title code="0x0d">ピンチ（ベガ）</title>
+			<title code="0x06">コンティニュー</title>
+			<title code="0x08">ゲームオーバー</title>
+			<title code="0x0e">ランキングディスプレイ</title>
+			<title code="0xf0">---------[VOICE]リュウ---------</title>
+			<title code="0x76">なかなかやるな！</title>
+			<title code="0x77">さあいくぞ！</title>
+			<title code="0x78">これからが勝負だ！</title>
+			<title code="0x79">まだまだ！</title>
+			<title code="0x7a">口ほどにもない奴</title>
+			<title code="0x7b">かかってこい！</title>
+			<title code="0x7c">さあこい！</title>
+			<title code="0x7d">これからが勝負だ！</title>
+			<title code="0x7e">よーし！</title>
+			<title code="0x93">来るなら来てみろ！</title>
+			<title code="0x95">リュウやられ</title>
+			<title code="0x74">波動拳</title>
+			<title code="0x6a">昇龍拳</title>
+			<title code="0x6b">竜巻旋風脚</title>
+			<title code="0x40">リュウやられ</title>
+			<title code="0x43">リュウKO</title>
+			<title code="0x46">リュウ投げ</title>
+			<title code="0x47">リュウ投げ</title>
+			<title code="0xf0">---------[VOICE]チュンリー---------</title>
+			<title code="0x7f">なかなかやるわね！</title>
+			<title code="0x80">さあいくわよ！</title>
+			<title code="0x81">これ以上遊んでられないわね！</title>
+			<title code="0x82">これからは本気でいくわよ！</title>
+			<title code="0x83">見かけ倒しね！</title>
+			<title code="0x84">かかってらっしゃい！</title>
+			<title code="0x85">やる気があるなら</title>
+			<title code="0x86">本気で来なさい！</title>
+			<title code="0x87">相手にならないわね</title>
+			<title code="0x88">ヤッター</title>
+			<title code="0x94">これで本気？</title>
+			<title code="0x96">チュンリーやられ</title>
+			<title code="0x73">スピニングバードキック</title>
+			<title code="0x42">春麗やられ</title>
+			<title code="0x45">春麗KO</title>
+			<title code="0x48">春麗投げ</title>
+			<title code="0x4c">春麗笑い</title>
+			<title code="0x4d">春麗ヤッター</title>
+			<title code="0xf0">---------[VOICE]ベガ---------</title>
+			<title code="0x89">フフフフフ</title>
+			<title code="0x8a">本気を出しても良いかな？</title>
+			<title code="0x8b">歯ごたえが無い奴だな</title>
+			<title code="0x8c">まだまだ</title>
+			<title code="0x8d">それでよくここまで来れたな</title>
+			<title code="0x8e">リュウ</title>
+			<title code="0x8f">チュンリー</title>
+			<title code="0x90">次は俺が相手だ！</title>
+			<title code="0x91">次の挑戦者は誰だ？</title>
+			<title code="0x92">ハハハハハ</title>
+			<title code="0x97">ベガやられ</title>
+			<title code="0x52">YOU</title>
+			<title code="0x53">WIN</title>
+			<title code="0x54">LOSE</title>
+			<title code="0x60">1</title>
+			<title code="0x61">2</title>
+			<title code="0x62">3</title>
+			<title code="0x63">4</title>
+			<title code="0x64">5</title>
+			<title code="0x65">6</title>
+			<title code="0x66">7</title>
+			<title code="0x67">8</title>
+			<title code="0x68">9</title>
+			<title code="0x56">FIGHT</title>
+			<range min="0x20" max="0x2f" extcode="1">SE %02x</range>
+			<title code="0x32">0x32</title>
+			<range min="0x3c" max="0x3e" extcode="1">SE %02x</range>
+		</titlelist>
+	</game>
