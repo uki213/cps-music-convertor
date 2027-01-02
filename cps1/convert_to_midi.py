@@ -28,7 +28,20 @@ PCM_SAMPLE_RATE = 7576
 PCM_NOTE_BASE = 24
 CPS1_FM_INSTRUMENT_SIZE = 40
 VM5_PROGRAM_COUNT = 127
-VM5_ALGORITHM_MAP = (4, 3, 3, 6, 5, 7, 7, 2)
+# VM5 algorithm and the YM2151 register index (0=M1, 1=M2, 2=C1, 3=C2) placed
+# in each VM5 operator, for each YM2151 algorithm. The table is a chosen voicing:
+# only algorithms 0, 4 and 7 keep the YM2151 connections. Algorithm 5 copies M1
+# and drops C2.
+VM5_ALGORITHMS = (
+    (4, (0, 2, 1, 3)),
+    (6, (0, 2, 1, 3)),
+    (6, (0, 2, 1, 3)),
+    (6, (1, 0, 2, 3)),
+    (5, (0, 2, 1, 3)),
+    (5, (0, 2, 0, 1)),
+    (5, (1, 0, 2, 3)),
+    (2, (0, 2, 1, 3)),
+)
 # Carrier operator positions of each VM5 algorithm.
 VM5_CARRIERS = {2: (0, 1, 2, 3), 3: (3,), 4: (3,), 5: (1, 3), 6: (0, 3), 7: (0, 2, 3)}
 # A full-level modulator shifts the phase by 4 cycles on the YM2151 but 0.42 in
@@ -508,19 +521,9 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
 
     algorithm = instrument[5] & 0x07
-    vm5_algorithm = VM5_ALGORITHM_MAP[algorithm]
     feedback = instrument[5] >> 3 & 0x07
-    # CPS-1 data uses YM2151 register order (0, 2, 1, 3).
-    if algorithm in (0, 2, 4):
-        operator_order = (0, 2, 1, 3)
-        algorithm_matches = True
-    elif algorithm in (3, 6) and feedback == 0:
-        operator_order = (1, 0, 2, 3)
-        vm5_algorithm = 3 if algorithm == 3 else 7
-        algorithm_matches = True
-    else:
-        operator_order = (0, 1, 2, 3)
-        algorithm_matches = algorithm == 7
+    vm5_algorithm, operator_order = VM5_ALGORITHMS[algorithm]
+    algorithm_matches = algorithm in (0, 4, 7)
     lfo_enabled = bool(instrument[1] & 0x80)
     lfo_rate = round(instrument[2] * 3 / 255) if lfo_enabled else 0
     pitch_depth = round((instrument[6] >> 4) * 3 / 15) if lfo_enabled else 0
@@ -576,7 +579,7 @@ def convert_cps1_fm_instrument(instrument: bytes, program: int) -> bytes:
                 | (pitch_depth << 1)
                 | (1 if vibrato_enabled else 0),
                 ((dt_multiplier & 0x0F) << 4) | (dt_multiplier >> 4 & 0x07),
-                feedback if vm5_operator == 0 else 0,
+                feedback if operator == 0 else 0,  # follows YM2151 M1
             )
         )
     return bytes(result)

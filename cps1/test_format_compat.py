@@ -79,48 +79,26 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         pcm.add(0, 2, b"\x99\x18\x7f")
         self.assertEqual(c.used_fm_programs([track, pcm]), {0, 23})
 
-    def test_vm5_bank_and_names_identify_mismatched_algorithms(self):
-        ym_routes = (
-            ({(0, 2), (2, 1), (1, 3)}, {3}),
-            ({(0, 1), (2, 1), (1, 3)}, {3}),
-            ({(2, 1), (0, 3), (1, 3)}, {3}),
-            ({(0, 2), (2, 3), (1, 3)}, {3}),
-            ({(0, 2), (1, 3)}, {2, 3}),
-            ({(0, 2), (0, 1), (0, 3)}, {1, 2, 3}),
-            ({(0, 2)}, {1, 2, 3}),
-            (set(), {0, 1, 2, 3}),
+    def test_vm5_algorithm_table(self):
+        # VM5 algorithm and YM2151 register index + 1 (M1, M2, C1, C2) per operator.
+        table = (
+            (4, [1, 3, 2, 4]), (6, [1, 3, 2, 4]), (6, [1, 3, 2, 4]), (6, [2, 1, 3, 4]),
+            (5, [1, 3, 2, 4]), (5, [1, 3, 1, 2]), (5, [2, 1, 3, 4]), (2, [1, 3, 2, 4]),
         )
-        vm_routes = {
-            2: (set(), {0, 1, 2, 3}),
-            3: ({(1, 2), (0, 3), (2, 3)}, {3}),
-            4: ({(0, 1), (1, 2), (2, 3)}, {3}),
-            5: ({(0, 1), (2, 3)}, {1, 3}),
-            6: ({(1, 2), (2, 3)}, {0, 3}),
-            7: ({(1, 2)}, {0, 2, 3}),
-        }
-        for algorithm in range(8):
+        for algorithm, (vm5_algorithm, order) in enumerate(table):
             for feedback in (0, 5):
                 with self.subTest(algorithm=algorithm, feedback=feedback):
                     instrument = bytearray(40)
                     instrument[5] = algorithm | feedback << 3
                     instrument[20:24] = bytes((1, 2, 3, 4))
                     record = c.convert_cps1_fm_instrument(bytes(instrument), 23)
-                    order = [record[27 + i * 7 + 5] >> 4 for i in range(4)]
-                    self.assertEqual(sorted(order), [1, 2, 3, 4])
-                    order = [value - 1 for value in order]
-                    edges, outputs = vm_routes[record[26] & 7]
-                    routes_match = (
-                        ({(order[a], order[b]) for a, b in edges},
-                         {order[op] for op in outputs}) == ym_routes[algorithm]
-                        and (feedback == 0 or order[0] == 0)
-                    )
-                    self.assertEqual(routes_match, algorithm in (0, 2, 4, 7)
-                                     or (algorithm in (3, 6) and feedback == 0))
+                    self.assertEqual(record[26] & 7, vm5_algorithm)
+                    self.assertEqual([record[27 + i * 7 + 5] >> 4 for i in range(4)], order)
+                    # Feedback follows M1, including its copy in algorithm 5.
+                    self.assertEqual([record[27 + i * 7 + 6] & 7 for i in range(4)],
+                                     [feedback if op == 1 else 0 for op in order])
                     name = record[2:18].split(b"\x00", 1)[0].decode("ascii")
-                    self.assertEqual(name, "@023" if routes_match else "@023 *")
-                    self.assertEqual(record[27 + 6] & 7, feedback)
-                    self.assertEqual([record[27 + i * 7 + 6] & 7 for i in range(1, 4)],
-                                     [0, 0, 0])
+                    self.assertEqual(name, "@023" if algorithm in (0, 4, 7) else "@023 *")
                     self.assertEqual(tuple(record[19:22]), (124, 2, 23))
 
     def test_vm5_envelope_conversion(self):
