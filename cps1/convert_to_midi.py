@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import struct
 import wave
@@ -15,6 +16,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -56,7 +58,11 @@ FM_BANK_LSB = 2
 FM_SPLIT_BANK_LSB = 3
 PCM_BANK_MSB = 125
 PCM_BANK_LSB = 0
+PCM_MIDI_PROGRAM = 2
 PCM_CHANNEL_VOLUME = 127
+MIDI_MASTER_VOLUME = 100
+FM_CHANNEL_DETUNE_SCALE = 1 / 16
+MasterVolumeMode = Literal["v3v4_music", "v3v4_effect", "v5_music"]
 DELTA_TABLE = (
     (2, 4, 8, 16, 32, 64, 128),
     (3, 6, 12, 24, 48, 96, 192),
@@ -115,6 +121,8 @@ class Track:
     events: list[tuple[int, int, bytes]] = field(default_factory=list)
     note_count: int = 0
     bank_lsb: int = FM_BANK_LSB
+    pitch_bend_semitones: int = 18
+    pitch_bend_cents: int = 0
 
     def add(self, tick: int, priority: int, data: bytes) -> None:
         self.events.append((tick, priority, data))
@@ -533,6 +541,7 @@ def cps1_key_scaling(code_rom: bytes, version: str) -> Cps1KeyScaling | None:
 def convert_cps1_fm_instrument(
     instrument: bytes, program: int, split_layer: bool = False,
     key_scaling: Cps1KeyScaling | None = None,
+    direct_tl: bool = False,
 ) -> bytes:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
@@ -602,7 +611,7 @@ def convert_cps1_fm_instrument(
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
 
-        total_level = cps1_operator_attenuation(instrument, operator)
+        total_level = cps1_operator_attenuation(instrument, operator, direct_tl)
         ksl = 0
         if key_scaling is not None:
             driver_key_scale = instrument[9 + operator * 3]
@@ -637,8 +646,12 @@ def convert_cps1_fm_instrument(
     return bytes(result)
 
 
-def cps1_operator_attenuation(instrument: bytes, operator: int) -> int:
+def cps1_operator_attenuation(
+    instrument: bytes, operator: int, direct_tl: bool = False,
+) -> int:
     volume_offset = 8 + operator * 3
+    if direct_tl:
+        return instrument[volume_offset] & 0x7F
     volume = instrument[volume_offset + 2]
     packed_volume = ((volume << 8) | (volume >> 4)) & 0x0F07
     key_attenuation = packed_volume >> 8
@@ -685,14 +698,10 @@ def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> 
         ]
         for program in range(VM5_PROGRAM_COUNT)
     ]
-    if version in ("CPS1_V5.00", "CPS1_V5.02"):
+    if version in ("CPS1_V2.00", "CPS1_V5.00", "CPS1_V5.02"):
         remapped: list[bytes] = []
         for instrument in instruments:
-            if len(instrument) != 32:
-                remapped.append(instrument)
-                continue
             out = bytearray(CPS1_FM_INSTRUMENT_SIZE)
-            out[0] = 0
             out[1] = instrument[1]
             out[2] = instrument[2]
             out[3] = instrument[3]
@@ -700,15 +709,15 @@ def load_cps1_instruments(code_rom: bytes, tables_offset: int, version: str) -> 
             out[5] = instrument[7]
             out[6] = instrument[6]
             out[7] = instrument[0]
+            volume_offset = 12 if version == "CPS1_V2.00" else 28
+            parameter_offset = 16 if version == "CPS1_V2.00" else 12
             for operator in range(4):
-                out[8 + operator] = instrument[28 + operator] & 0x7F
-                out[12 + operator] = instrument[8 + operator]
-                out[16 + operator] = instrument[12 + operator]
-                out[20 + operator] = instrument[16 + operator]
-                out[24 + operator] = instrument[20 + operator]
-                out[28 + operator] = instrument[24 + operator]
-                out[32 + operator] = instrument[20 + operator]
-                out[36 + operator] = instrument[24 + operator]
+                out[8 + operator * 3] = instrument[volume_offset + operator] & 0x7F
+                out[20 + operator] = instrument[8 + operator]
+                out[24 + operator] = instrument[parameter_offset + operator]
+                out[28 + operator] = instrument[parameter_offset + 4 + operator]
+                out[32 + operator] = instrument[parameter_offset + 8 + operator]
+                out[36 + operator] = instrument[parameter_offset + 12 + operator]
             remapped.append(bytes(out))
         return remapped
     return instruments
@@ -727,6 +736,63 @@ def used_fm_programs(tracks: list[Track]) -> set[int]:
             elif status == 0x90 and payload[2] != 0:
                 programs.add(current_program)
     return programs
+
+
+def merge_fm_tracks(tracks: list[Track]) -> list[Track]:
+    result: list[Track] = []
+    groups: list[tuple[Track, list[tuple[int, int, bytes]], set[int]]] = []
+    allowed_controllers = {6, 7, 10, 11, 38, 100, 101}
+
+    for track in tracks:
+        if track.channel == 9 or not track.note_count:
+            result.append(track)
+            continue
+        controls: list[tuple[int, int, bytes]] = []
+        notes: set[int] = set()
+        note_events: list[tuple[int, int, bytes]] = []
+        for tick, priority, payload in sorted(track.events, key=lambda event: (event[0], event[1])):
+            if not payload or payload[0] >= 0xF0 or payload[0] & 0x0F != track.channel:
+                break
+            kind = payload[0] & 0xF0
+            if kind in (0x80, 0x90) and len(payload) == 3:
+                notes.add(payload[1])
+                note_events.append((tick, priority, payload))
+            elif (
+                (kind == 0xC0 and len(payload) == 2)
+                or (kind == 0xE0 and len(payload) == 3)
+                or (kind == 0xB0 and len(payload) == 3 and payload[1] in allowed_controllers)
+            ):
+                controls.append((tick, priority, bytes((kind,)) + payload[1:]))
+            else:
+                break
+        else:
+            if {(tick, priority) for tick, priority, _ in note_events} & {
+                (tick, priority) for tick, priority, _ in controls
+            }:
+                result.append(track)
+                continue
+            for merged, merged_controls, merged_notes in groups:
+                if (
+                    track.channel != merged.channel
+                    and track.bank_lsb == merged.bank_lsb
+                    and controls == merged_controls
+                    and notes.isdisjoint(merged_notes)
+                ):
+                    for tick, priority, payload in note_events:
+                        merged.add(
+                            tick, priority,
+                            bytes(((payload[0] & 0xF0) | merged.channel,)) + payload[1:],
+                        )
+                    merged.note_count += track.note_count
+                    merged_notes.update(notes)
+                    break
+            else:
+                merged = replace(track, events=list(track.events))
+                result.append(merged)
+                groups.append((merged, controls, notes))
+            continue
+        result.append(track)
+    return result
 
 
 def duplicate_split_tracks(tracks: list[Track], split_programs: set[int]) -> list[Track]:
@@ -834,17 +900,21 @@ def write_vm5_library(
     programs = bytearray()
     instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
     key_scaling = cps1_key_scaling(code_rom, version)
+    direct_tl = version in ("CPS1_V2.00", "CPS1_V5.00", "CPS1_V5.02")
     split_programs = set() if split_programs is None else split_programs
     if not split_programs <= {program for program, _instrument in instruments}:
         raise ValueError("split VM5 programs must also be selected base programs")
     if len(instruments) + len(split_programs) > 128:
         raise ValueError("VM5 library exceeds the 128 voice-record limit after split voices")
     for program, instrument in instruments:
-        programs.extend(convert_cps1_fm_instrument(instrument, program, key_scaling=key_scaling))
+        programs.extend(convert_cps1_fm_instrument(
+            instrument, program, key_scaling=key_scaling, direct_tl=direct_tl
+        ))
     for program, instrument in instruments:
         if program in split_programs:
             programs.extend(convert_cps1_fm_instrument(
-                instrument, program, split_layer=True, key_scaling=key_scaling
+                instrument, program, split_layer=True, key_scaling=key_scaling,
+                direct_tl=direct_tl,
             ))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"VOM5" + struct.pack(">I", len(programs)) + programs)
@@ -854,6 +924,7 @@ def write_vm5_library(
 def convert_cps1_instrument_to_opm(
     instrument: bytes, program: int, archive: str,
     key_scaling: Cps1KeyScaling | None = None,
+    direct_tl: bool = False,
 ) -> str:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
@@ -872,7 +943,7 @@ def convert_cps1_instrument_to_opm(
         am_decay = instrument[28 + operator]
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
-        total_level = cps1_operator_attenuation(instrument, operator)
+        total_level = cps1_operator_attenuation(instrument, operator, direct_tl)
         if key_scaling is not None:
             total_level += key_scaling.attenuation(60, instrument[9 + operator * 3])
         parameters = (
@@ -898,8 +969,9 @@ def write_opm_library(
 ) -> int:
     instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
     key_scaling = cps1_key_scaling(code_rom, version)
+    direct_tl = version in ("CPS1_V2.00", "CPS1_V5.00", "CPS1_V5.02")
     entries = [
-        convert_cps1_instrument_to_opm(instrument, program, archive, key_scaling)
+        convert_cps1_instrument_to_opm(instrument, program, archive, key_scaling, direct_tl)
         for program, instrument in instruments
     ]
     text = (
@@ -947,8 +1019,9 @@ def make_midi(
 ) -> bytes:
     track_name = b"CPS-1"
     events: list[tuple[int, int, bytes]] = [
-        (0, -3, b"\xf0" + variable_length(7) + b"\x7f\x7f\x04\x01\x00\x7f\xf7"),
-        (0, -2, b"\xf0" + variable_length(5) + b"\x7e\x7f\x09\x01\xf7"),
+        (0, -3, b"\xf0" + variable_length(5) + b"\x7e\x7f\x09\x01\xf7"),
+        (0, -2, b"\xf0" + variable_length(7)
+         + bytes((0x7F, 0x7F, 0x04, 0x01, 0, MIDI_MASTER_VOLUME, 0xF7))),
         (0, 0, b"\xff\x03" + bytes((len(track_name),)) + track_name)
     ]
     channel_banks: dict[int, int] = {}
@@ -966,10 +1039,14 @@ def make_midi(
 
     fm_channels = sorted({track.channel for track in tracks if track.channel != 9})
     for channel in fm_channels:
+        events.append((0, 0, bytes((0xB0 | channel, 127, 0))))
         add_bank_select(0, 0, channel, channel_banks[channel])
+        events.append((0, 0, bytes((0xB0 | channel, 7, 127))))
+        events.append((0, 0, bytes((0xB0 | channel, 11, 127))))
     if any(track.channel == 9 for track in tracks):
+        events.append((0, 0, bytes((0xB9, 127, 0))))
         add_bank_select(0, 0, 9, PCM_BANK_LSB)
-        events.append((0, 0, b"\xc9\x00"))
+        events.append((0, 0, bytes((0xC9, PCM_MIDI_PROGRAM))))
         events.append((0, 0, bytes((0xB9, 7, PCM_CHANNEL_VOLUME))))
     for tick, micros_per_beat in sorted(set(tempo_events)):
         events.append((tick, 1, b"\xff\x51\x03" + micros_per_beat.to_bytes(3, "big")))
@@ -982,6 +1059,107 @@ def make_midi(
             events.append((tick, priority, payload))
     chunk = midi_track(events)
     return b"MThd" + struct.pack(">IHHH", 6, 0, 1, ppqn) + chunk
+
+
+def fm_volume_velocity(volume: int) -> int:
+    if volume == 0:
+        return 0
+    # Approximate the MA-5 velocity curve as amplitude proportional to velocity squared.
+    return max(1, round(127 * 10 ** (-0.75 * (127 - volume) / 40)))
+
+
+def finish_pitch_bends(track: Track, bends: list[tuple[int, float]]) -> None:
+    maximum = max((abs(value) for _, value in bends), default=0)
+    if maximum > 18:
+        semitones = math.ceil(maximum)
+        if semitones <= 127:
+            track.pitch_bend_semitones = semitones
+        else:
+            track.pitch_bend_semitones = 127
+            track.pitch_bend_cents = min(99, math.ceil((maximum - 127) * 100))
+    sensitivity = track.pitch_bend_semitones + track.pitch_bend_cents / 100
+    for index, value in bends:
+        tick, priority, _ = track.events[index]
+        wheel = max(0, min(16383, round(8192 + value * 8192 / sensitivity)))
+        track.events[index] = (
+            tick, priority, bytes((0xE0 | track.channel, wheel & 0x7F, wheel >> 7))
+        )
+
+
+def move_fm_volume_to_velocity(
+    track: Track,
+    master_mode: MasterVolumeMode | None = None,
+    game_master_volume: int = 127,
+    master_timeline: Sequence[tuple[int, int, int]] = (),
+) -> None:
+    events = sorted(track.events, key=lambda event: (event[0], event[1]))
+    volume_indices = [
+        i for i, (_, _, payload) in enumerate(events)
+        if payload[:2] == bytes((0xB0 | track.channel, 7))
+    ]
+    ends: dict[int, int] = {}
+    active: dict[int, int] = {}
+    for i, (_, _, payload) in enumerate(events):
+        if payload[0] == 0x90 | track.channel and payload[2]:
+            active[payload[1]] = i
+        elif payload[0] == 0x80 | track.channel:
+            start = active.pop(payload[1], None)
+            if start is not None:
+                ends[start] = i
+
+    volume = 127
+    controller = 127
+    sounding = False
+    output: list[tuple[int, int, bytes]] = []
+    note_count = 0
+    master_positions = [(at, index) for at, index, _ in master_timeline]
+
+    def velocity_at(tick: int, value: int) -> int:
+        if master_mode is not None:
+            latest = bisect_right(master_positions, (tick, track.channel)) - 1
+            command = master_timeline[latest][2] if latest >= 0 else 127
+            if master_mode == "v5_music":
+                game_master = 2 * game_master_volume + 1
+                master = (
+                    ((2 * (command & 0x7F) + 1) * game_master) >> 8
+                    if latest >= 0 else (255 * game_master) >> 8
+                )
+                value = ((value + (1 if value else 0)) * master) >> 8
+            else:
+                base = game_master_volume if master_mode == "v3v4_music" else 127
+                value = max(0, value - (127 - base) - (127 - min(command, 127)))
+        return fm_volume_velocity(value)
+
+    for i, (tick, priority, payload) in enumerate(events):
+        if payload[:2] == bytes((0xB0 | track.channel, 7)):
+            volume = payload[2]
+            if sounding:
+                controller = velocity_at(tick, volume)
+                output.append((tick, priority, bytes((0xB0 | track.channel, 7, controller))))
+        elif payload[0] == 0x90 | track.channel and payload[2]:
+            next_volume = bisect_right(volume_indices, i)
+            changing = (
+                i in ends
+                and next_volume < len(volume_indices)
+                and volume_indices[next_volume] < ends[i]
+            )
+            target = velocity_at(tick, volume)
+            use_controller = changing or target == 0
+            velocity = 127 if use_controller else target
+            sounding = changing
+            desired_controller = target if use_controller else 127
+            if controller != desired_controller:
+                controller = desired_controller
+                output.append((tick, 1, bytes((0xB0 | track.channel, 7, controller))))
+            output.append((tick, priority, bytes((payload[0], payload[1], velocity))))
+            note_count += 1
+        elif payload[0] == 0x80 | track.channel:
+            output.append((tick, priority, payload))
+            sounding = False
+        else:
+            output.append((tick, priority, payload))
+    track.events = output
+    track.note_count = note_count
 
 
 def decode_track(
@@ -997,6 +1175,10 @@ def decode_track(
     instrument_transposes: Sequence[int] = (),
     global_timeline: Sequence[tuple[int, int]] = (),
     global_events: list[tuple[int, int]] | None = None,
+    master_mode: MasterVolumeMode | None = None,
+    game_master_volume: int = 127,
+    master_timeline: Sequence[tuple[int, int, int]] = (),
+    master_events: list[tuple[int, int, int]] | None = None,
 ) -> tuple[Track, list[tuple[int, int]]]:
     """Decode one track.
 
@@ -1025,10 +1207,11 @@ def decode_track(
     sample_channel = track_index >= 8
     sample_program = 0
     sample_velocity = NOTE_VELOCITY
+    bends: list[tuple[int, float]] = []
 
-    def emit_bend(at: int, semitones: float) -> None:
-        wheel = max(0, min(16383, round(8192 + semitones * (8192 / 18))))
-        track.add(at, 1, bytes((0xE0 | channel, wheel & 0x7F, wheel >> 7)))
+    def emit_bend(at: int, semitones: float, priority: int = 1) -> None:
+        bends.append((len(track.events), semitones))
+        track.add(at, priority, bytes((0xE0 | channel, 0, 64)))
 
     def note_off(at: int, key: int, priority: int = 0) -> None:
         track.add(at, priority, bytes((0x80 | channel, key, 0)))
@@ -1099,19 +1282,15 @@ def decode_track(
                         emit_bend(tick, (key - held_note) + pitch_bend / 100)
                         tied_pitch = key
                 else:
-                    if held_note is not None and key == held_note:
-                        # Tie ended on the same pitch: the held note is still
-                        # sounding (ON without a matching OFF), so just release
-                        # it after this note's duration — do not retrigger with a
-                        # new ON (VGMTrans: addTime(absDur) + NoteOff).
+                    if held_note is not None and key == tied_pitch:
                         note_off(tick + duration, held_note, 0 if duration else 3)
-                        emit_bend(tick, 0)
+                        emit_bend(tick + duration, pitch_bend / 100, 1 if duration else 4)
                         held_note = None
                         tied_pitch = None
                     else:
                         if held_note is not None:
                             note_off(tick, held_note)
-                            emit_bend(tick, 0)
+                            emit_bend(tick, pitch_bend / 100)
                         held_note = None
                         tied_pitch = None
                         velocity = sample_velocity if sample_channel else NOTE_VELOCITY
@@ -1183,7 +1362,7 @@ def decode_track(
                 raw = value >> 2
                 pitch_bend = int(
                     (raw * 100 / 63) - (100 if raw >= 32 else 0)
-                )
+                ) * FM_CHANNEL_DETUNE_SCALE
                 if not sample_channel:
                     if held_note is not None and tied_pitch is not None:
                         emit_bend(tick, (tied_pitch - held_note) + pitch_bend / 100)
@@ -1274,6 +1453,10 @@ def decode_track(
         elif 0x19 <= status <= 0x23:
             if pos >= len(data):
                 break
+            if status == 0x1A and master_mode is not None and master_events is not None:
+                if master_mode != "v5_music" and data[pos] > 127:
+                    raise ValueError(f"invalid master volume at 0x{command_offset:x}")
+                master_events.append((tick, track_index, data[pos]))
             pos += 1
         else:
             # Unknown opcode: stop decoding this track (VGMTrans behavior).
@@ -1283,7 +1466,10 @@ def decode_track(
 
     if held_note is not None:
         note_off(tick, held_note)
-        emit_bend(tick, 0)
+        emit_bend(tick, pitch_bend / 100)
+    if not sample_channel:
+        finish_pitch_bends(track, bends)
+        move_fm_volume_to_velocity(track, master_mode, game_master_volume, master_timeline)
     return track, tempo_events
 
 
@@ -1312,6 +1498,13 @@ def decode_track_v1(
     tie_counter = 0
     held_note: int | None = None
     held_tie = False
+    tied_pitch: int | None = None
+    pitch_bend = 0
+    bends: list[tuple[int, float]] = []
+
+    def emit_bend(at: int, semitones: float) -> None:
+        bends.append((len(track.events), semitones))
+        track.add(at, 1, bytes((0xE0 | channel, 0, 64)))
 
     for _ in range(MAX_STEPS):
         if stop_tick is not None and tick >= stop_tick:
@@ -1337,6 +1530,9 @@ def decode_track_v1(
                 if held_tie:
                     track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
                     held_tie = False
+                    held_note = None
+                    tied_pitch = None
+                    emit_bend(tick, pitch_bend / 100)
                 tick += delta
                 continue
             key += cps0transpose
@@ -1350,32 +1546,28 @@ def decode_track_v1(
 
             if tie_counter > 1:
                 if not held_tie:
+                    emit_bend(tick, pitch_bend / 100)
                     track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
                     track.note_count += 1
-                elif key != held_note:
-                    track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
-                    track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
-                    track.note_count += 1
+                    held_note = key
+                elif key != tied_pitch and held_note is not None:
+                    emit_bend(tick, key - held_note + pitch_bend / 100)
                 held_tie = True
-                held_note = key
+                tied_pitch = key
                 tie_counter -= 1
             else:
-                if held_tie:
-                    if key != held_note:
-                        track.add(tick, 0, bytes((0x80 | channel, held_note or 0, 0)))
-                        track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
-                        track.note_count += 1
-                        track.add(tick + duration, 0, bytes((0x80 | channel, key, 0)))
-                    else:
-                        tick += duration
-                        delta -= duration
-                        track.add(tick, 0, bytes((0x80 | channel, key, 0)))
+                if held_tie and held_note is not None:
+                    if key != tied_pitch:
+                        emit_bend(tick, key - held_note + pitch_bend / 100)
+                    track.add(tick + duration, 0, bytes((0x80 | channel, held_note, 0)))
+                    emit_bend(tick + duration, pitch_bend / 100)
                 else:
                     track.add(tick, 2, bytes((0x90 | channel, key, NOTE_VELOCITY)))
                     track.note_count += 1
                     track.add(tick + duration, 0, bytes((0x80 | channel, key, 0)))
                 held_tie = False
                 held_note = None
+                tied_pitch = None
             tick += delta
             continue
 
@@ -1443,10 +1635,9 @@ def decode_track_v1(
                 break
             pitchbend = data[pos] >> 2
             pos += 1
-            cents = pitchbend * 100 / 63
-            if pitchbend >= 32:
-                cents = cents - 100
-            track.add(tick, 1, bytes((0xE0 | channel, 0, 0)))
+            pitch_bend = int((pitchbend * 100 / 63) - (100 if pitchbend >= 32 else 0))
+            offset = tied_pitch - held_note if held_note is not None and tied_pitch is not None else 0
+            emit_bend(tick, offset + pitch_bend / 100)
         elif status == 0x09:
             pos += 1
         elif status == 0x0A:
@@ -1474,6 +1665,9 @@ def decode_track_v1(
 
     if held_tie and held_note is not None:
         track.add(tick, 0, bytes((0x80 | channel, held_note, 0)))
+        emit_bend(tick, pitch_bend / 100)
+    finish_pitch_bends(track, bends)
+    move_fm_volume_to_velocity(track)
     return track, tempo_events
 
 
@@ -1485,9 +1679,12 @@ def decode_sequence(
     version: str = "CPS1_V4.25",
     used_pcm_programs: set[int] | None = None,
     instrument_transposes: Sequence[int] = (),
+    game_master_volume: int = 127,
 ) -> tuple[list[Track], list[tuple[int, int]]]:
     if start >= len(data) or data[start] & 0x80:
         raise ValueError(f"invalid sequence header at 0x{start:x}")
+    if not 0 <= game_master_volume <= 127:
+        raise ValueError(f"invalid game master volume: {game_master_volume}")
     max_tracks = 8 if version == "CPS1_V1.00" else 12
     read_sequence_u16 = read_u16_le if version == "CPS1_V1.00" else read_u16
     # Some entries are placeholders: a valid flag byte but all 12 track
@@ -1532,6 +1729,7 @@ def decode_sequence(
         pointer: int,
         stop: int | None,
         global_timeline: Sequence[tuple[int, int]] = (),
+        master_timeline: Sequence[tuple[int, int, int]] = (),
     ) -> tuple[Track, list[tuple[int, int]]]:
         name = f"Track {index + 1:02d}"
         if version == "CPS1_V1.00":
@@ -1539,14 +1737,23 @@ def decode_sequence(
                 data, pointer, index, name, stop, instrument_transposes
             )
         events: list[tuple[int, int]] = []
+        master_events: list[tuple[int, int, int]] = []
+        master_mode: MasterVolumeMode | None = None
+        if version in ("CPS1_V3.50", "CPS1_V4.25"):
+            master_mode = "v3v4_music" if data[start] == 0 else "v3v4_effect"
+        elif version in ("CPS1_V5.00", "CPS1_V5.02") and data[start] == 0:
+            master_mode = "v5_music"
         result = decode_track(
             data, pointer, index, name, pcm_notes_by_program, stop, version,
             start, used_pcm_programs, instrument_transposes, global_timeline, events,
+            master_mode, game_master_volume, master_timeline, master_events,
         )
         global_by_track[index] = events
+        master_by_track[index] = master_events
         return result
 
     global_by_track: dict[int, list[tuple[int, int]]] = {}
+    master_by_track: dict[int, list[tuple[int, int, int]]] = {}
 
     # --- Pass 1 (measurement): decode every track once (no stretching) to
     # learn the whole-sequence length, VGMTrans's FIND_DELTA_LENGTH pass.
@@ -1589,10 +1796,14 @@ def decode_sequence(
         (event for index in sorted(global_by_track) for event in global_by_track[index]),
         key=lambda event: event[0],
     )
+    master_timeline = sorted(
+        (event for events in master_by_track.values() for event in events),
+        key=lambda event: (event[0], event[1]),
+    )
     tracks: list[Track] = []
     for index, pointer, track, tempos, track_stop in stretched:
-        if global_timeline and index < 8:
-            track, _ = decode(index, pointer, track_stop, global_timeline)
+        if (global_timeline or master_timeline) and index < 8:
+            track, _ = decode(index, pointer, track_stop, global_timeline, master_timeline)
         if index >= 8:
             has_pcm_tracks = True
             pcm_track.note_count += track.note_count
@@ -1602,7 +1813,8 @@ def decode_sequence(
                 pcm_track.add(tick, priority, payload)
         else:
             for controller, value in (
-                (101, 0), (100, 0), (6, 18), (38, 0), (101, 127), (100, 127)
+                (101, 0), (100, 0), (6, track.pitch_bend_semitones),
+                (38, track.pitch_bend_cents), (101, 127), (100, 127)
             ):
                 track.add(0, 0, bytes((0xB0 | track.channel, controller, value)))
             tracks.append(track)
@@ -1717,6 +1929,7 @@ def convert_game(
     wav_dir: Path | None = None,
     vm5_output: Path | None = None,
     opm_output: Path | None = None,
+    merge_fm_channels: bool = False,
 ) -> None:
     game = read_game(xml_path)
     data = load_rom(game)
@@ -1764,6 +1977,12 @@ def convert_game(
             for record in load_cps1_instruments(data, tables, game.version)
         ]
 
+    if game.version in ("CPS1_V3.50", "CPS1_V4.25"):
+        game_master_volume = data[tables + 1]
+    elif game.version in ("CPS1_V5.00", "CPS1_V5.02"):
+        game_master_volume = data[sequence_table - (1 if game.version == "CPS1_V5.00" else 2)]
+    else:
+        game_master_volume = 127
     # Attempt to decode every title.
     decoded: list[tuple[int, str, list[Track], list[tuple[int, int]]]] = []
     used_pcm_programs: set[int] = set()
@@ -1794,6 +2013,7 @@ def convert_game(
                 game.version,
                 used_pcm_programs,
                 instrument_transposes,
+                game_master_volume,
             )
         except ValueError as exc:
             failure = f"0x{code:02x} {title}: {exc}"
@@ -1833,6 +2053,11 @@ def convert_game(
     }
     if len(fm_programs) + len(split_programs) > 128:
         raise ValueError("VM5 library exceeds the 128 voice-record limit after split voices")
+    if merge_fm_channels:
+        decoded = [
+            (code, title, merge_fm_tracks(tracks), tempos)
+            for code, title, tracks, tempos in decoded
+        ]
     if split_programs:
         decoded = [
             (
@@ -1892,6 +2117,10 @@ def main() -> None:
     parser.add_argument("--wav-dir", type=Path, help="directory for extracted PCM WAV files")
     parser.add_argument("--vm5-output", type=Path, help="path for the generated MA-5 VM5 voice library")
     parser.add_argument("--opm-output", type=Path, help="path for the generated YM2151 OPM voice definitions")
+    parser.add_argument(
+        "--merge-fm-channels", action="store_true",
+        help="conservatively merge compatible FM channels",
+    )
     arguments = parser.parse_args()
     convert_game(
         arguments.game_xml,
@@ -1899,6 +2128,7 @@ def main() -> None:
         arguments.wav_dir,
         arguments.vm5_output,
         arguments.opm_output,
+        arguments.merge_fm_channels,
     )
 
 

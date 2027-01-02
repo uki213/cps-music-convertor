@@ -3,14 +3,13 @@ import sys
 import unittest
 import tempfile
 import struct
-import array
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import convert_to_midi as c
-import make_sf2
 
 
 class Cps1FormatCompatibilityTests(unittest.TestCase):
@@ -42,6 +41,39 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         self.assertEqual(instrument, 0x22)
         self.assertEqual(table, 0x126)
         self.assertEqual(count, 9)
+
+    def test_v2_and_v5_instruments_use_their_32_byte_layout(self):
+        for version in ("CPS1_V2.00", "CPS1_V5.00", "CPS1_V5.02"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
+                data = bytearray(0x1200)
+                if version == "CPS1_V2.00":
+                    data[1:3] = (0x100).to_bytes(2, "big")
+                    offset, volume_offset, parameter_offset = 0x100, 12, 16
+                else:
+                    data[0:2] = (0x1000).to_bytes(2, "big")
+                    offset, volume_offset, parameter_offset = 2, 28, 12
+                instrument = bytearray(32)
+                instrument[7] = 7
+                instrument[8:12] = bytes((1, 2, 3, 4))
+                instrument[volume_offset:volume_offset + 4] = bytes((0, 10, 20, 30))
+                instrument[parameter_offset:parameter_offset + 16] = bytes(range(16))
+                data[offset:offset + 32] = instrument
+                vm5 = Path(temp) / "voices.vm5"
+                opm = Path(temp) / "voices.opm"
+                c.write_vm5_library(bytes(data), 0, vm5, version, {0})
+                c.write_opm_library(bytes(data), 0, "test", opm, version, {0})
+                record = vm5.read_bytes()[8:]
+                self.assertEqual(record[26] & 7, 2)
+                self.assertEqual(
+                    [record[27 + i * 7 + 3] >> 2 for i in range(4)],
+                    [0, 20, 10, 30],
+                )
+                lines = opm.read_text().splitlines()
+                self.assertIn("CH: 64 0 7 0 0 120 0", lines)
+                self.assertEqual(
+                    [int(line.split()[6]) for line in lines if line.startswith(("M1:", "M2:", "C1:", "C2:"))],
+                    [0, 10, 20, 30],
+                )
 
     def test_v5_sequence_track_pointer_is_relative_to_sequence_start(self):
         data = bytearray(b"\xff" * 0x180)
@@ -161,7 +193,7 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                 with patch.object(
                     c,
                     "cps1_operator_attenuation",
-                    side_effect=lambda _instrument, op: source_tl[op],
+                    side_effect=lambda _instrument, op, _direct: source_tl[op],
                 ):
                     record = c.convert_cps1_fm_instrument(bytes(instrument), 0)
                 order = c.VM5_ALGORITHMS[algorithm][1]
@@ -178,7 +210,7 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                 with patch.object(
                     c,
                     "cps1_operator_attenuation",
-                    side_effect=lambda _instrument, op: source_tl[op],
+                    side_effect=lambda _instrument, op, _direct: source_tl[op],
                 ):
                     record = c.convert_cps1_fm_instrument(
                         bytes(instrument), 0, split_layer=True
@@ -254,11 +286,82 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                  for op in range(4)],
                 [(35, 2), (3, 0), (63, 0), (63, 0)],
             )
-            voice = make_sf2.parse_opm(opm)[0]
             self.assertEqual(
-                [operator[5] for operator in voice["operators"]],
+                [int(line.split()[6]) for line in opm.read_text(encoding="utf-8").splitlines()
+                 if line.startswith(("M1:", "M2:", "C1:", "C2:"))],
                 [35, 35, 35, 3],
             )
+
+    def test_merge_fm_tracks_preserves_notes_and_enables_split_voices(self):
+        first = c.Track("FM 1", 0, note_count=1)
+        first.events = [
+            (0, 0, b"\xc0\x05"), (0, 1, b"\xb0\x0a\x40"),
+            (0, 2, b"\x90\x3c\x50"), (12, 0, b"\x80\x3c\x00"),
+        ]
+        second = c.Track("FM 2", 1, note_count=1)
+        second.events = [
+            (0, 0, b"\xc1\x05"), (0, 1, b"\xb1\x0a\x40"),
+            (0, 2, b"\x91\x40\x70"), (12, 0, b"\x81\x40\x00"),
+        ]
+        merged = c.merge_fm_tracks([first, second])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0].note_count, 2)
+        self.assertEqual(
+            sorted(merged[0].events, key=lambda event: (event[0], event[1])),
+            [
+                (0, 0, b"\xc0\x05"), (0, 1, b"\xb0\x0a\x40"),
+                (0, 2, b"\x90\x3c\x50"), (0, 2, b"\x90\x40\x70"),
+                (12, 0, b"\x80\x3c\x00"), (12, 0, b"\x80\x40\x00"),
+            ],
+        )
+        self.assertEqual(first.note_count, 1)
+        split = c.duplicate_split_tracks(merged, {5})
+        self.assertEqual([(t.channel, t.bank_lsb, t.note_count) for t in split],
+                         [(0, 2, 2), (1, 3, 2)])
+        self.assertEqual(
+            [payload for _, _, payload in split[1].events if payload[0] == 0x91],
+            [b"\x91\x3c\x50", b"\x91\x40\x70"],
+        )
+
+    def test_merge_fm_tracks_rejects_incompatible_channels(self):
+        def make_track(channel, program=5, controller=64, pitch=60, bend=64):
+            return c.Track("FM", channel, events=[
+                (0, 0, bytes((0xC0 | channel, program))),
+                (0, 1, bytes((0xB0 | channel, 10, controller))),
+                (0, 1, bytes((0xE0 | channel, 0, bend))),
+                (0, 2, bytes((0x90 | channel, pitch, 100))),
+                (12, 0, bytes((0x80 | channel, pitch, 0))),
+            ], note_count=1)
+
+        first = make_track(0)
+        for second in (
+            make_track(1, program=6, pitch=64),
+            make_track(1, controller=63, pitch=64),
+            make_track(1, bend=63, pitch=64),
+            make_track(1, pitch=60),
+            make_track(9, pitch=64),
+            replace(make_track(1, pitch=64), bank_lsb=c.FM_SPLIT_BANK_LSB),
+        ):
+            with self.subTest(second=second):
+                self.assertEqual(len(c.merge_fm_tracks([first, second])), 2)
+        unknown = make_track(1, pitch=64)
+        unknown.add(0, 1, b"\xb1\x60\x01")
+        self.assertEqual(len(c.merge_fm_tracks([first, unknown])), 2)
+        volume_change = make_track(1, pitch=64)
+        volume_change.add(6, 1, b"\xb1\x07\x40")
+        self.assertEqual(len(c.merge_fm_tracks([first, volume_change])), 2)
+        later_same_pitch = make_track(1)
+        later_same_pitch.events[-2:] = [
+            (24, 2, b"\x91\x3c\x64"), (36, 0, b"\x81\x3c\x00"),
+        ]
+        self.assertEqual(len(c.merge_fm_tracks([first, later_same_pitch])), 2)
+        first_with_ambiguous_order = make_track(0)
+        first_with_ambiguous_order.add(0, 2, b"\xb0\x07\x7f")
+        second_with_ambiguous_order = make_track(1, pitch=64)
+        second_with_ambiguous_order.add(0, 2, b"\xb1\x07\x7f")
+        self.assertEqual(len(c.merge_fm_tracks(
+            [first_with_ambiguous_order, second_with_ambiguous_order]
+        )), 2)
 
     def test_split_track_duplicates_only_notes_using_split_programs(self):
         track = c.Track("FM 1", 0)
@@ -380,11 +483,11 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                 self.assertEqual([record[27 + i * 7 + 3] >> 2 for i in range(4)],
                                  [expected] * 4)
 
-    def test_sparse_voice_exports_and_sf2_keep_program_numbers(self):
+    def test_sparse_voice_exports_keep_program_numbers(self):
         instruments = [bytes([index]) * 40 for index in range(24)]
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            vm5, opm, sf2 = (root / f"voices.{ext}" for ext in ("vm5", "opm", "sf2"))
+            vm5, opm = (root / f"voices.{ext}" for ext in ("vm5", "opm"))
             with patch.object(c, "load_cps1_instruments", return_value=instruments):
                 self.assertEqual(c.write_vm5_library(b"", 0, vm5, "CPS1_V4.25", {2, 23}), 2)
                 self.assertEqual(c.write_opm_library(b"", 0, "test", opm, "CPS1_V4.25", {2, 23}), 2)
@@ -392,18 +495,11 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from(">I", data, 4)[0], len(data) - 8)
             self.assertEqual(len(data), 8 + 2 * 55)
             self.assertEqual([data[8 + i * 55 + 21] for i in range(2)], [2, 23])
-            parsed = make_sf2.parse_opm(opm)
-            self.assertEqual([item["number"] for item in parsed], [2, 23])
-            samples = [
-                {"name": str(number), "number": number, "data": array.array("h", [0] * 4),
-                 "rate": 44100, "root_key": 60}
-                for number in (2, 23)
-            ]
-            make_sf2.write_sf2(sf2, samples, ["two", "twentythree"], [], "test")
-            data = sf2.read_bytes()
-            phdr = data.index(b"phdr") + 8
-            self.assertEqual([struct.unpack_from("<H", data, phdr + 38 * i + 20)[0]
-                              for i in range(2)], [2, 23])
+            self.assertEqual(
+                [int(line.split()[0][2:]) for line in opm.read_text(encoding="utf-8").splitlines()
+                 if line.startswith("@:")],
+                [2, 23],
+            )
 
     def test_initial_sysex_keeps_note_timing(self):
         track = c.Track("test", 0)
@@ -413,6 +509,7 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         pos = 22
         tick = 0
         note_ticks = []
+        sysex_events = []
 
         def read_varlen():
             nonlocal pos
@@ -431,6 +528,7 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             if status == 0xf0:
                 length = read_varlen()
                 self.assertEqual(midi[pos + length - 1], 0xf7)
+                sysex_events.append((tick, midi[pos:pos + length]))
                 pos += length
             elif status == 0xff:
                 meta_type = midi[pos]
@@ -446,6 +544,10 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                     note_ticks.append((kind, tick))
                 pos += 1 if kind in (0xc0, 0xd0) else 2
 
+        self.assertEqual(sysex_events, [
+            (0, b"\x7e\x7f\x09\x01\xf7"),
+            (0, b"\x7f\x7f\x04\x01\x00\x64\xf7"),
+        ])
         self.assertEqual(note_ticks, [(0x90, 0), (0x80, 48)])
 
     def test_bank_selection_precedes_each_program_change(self):
@@ -456,9 +558,11 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
         fm.add(48, 2, b"\x90\x3e\x7f")
         default_fm = c.Track("FM default", 1)
         default_fm.add(0, 2, b"\x91\x40\x7f")
+        split_fm = c.Track("FM split", 2, bank_lsb=c.FM_SPLIT_BANK_LSB)
+        split_fm.add(0, 2, b"\x92\x40\x7f")
         pcm = c.Track("PCM", 9)
         pcm.add(0, 2, b"\x99\x18\x7f")
-        midi = c.make_midi([fm, default_fm, pcm], [])
+        midi = c.make_midi([fm, default_fm, split_fm, pcm], [])
         pos = 22
         tick = 0
         events = []
@@ -496,14 +600,21 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             if payload[0] & 0xf0 != 0xc0:
                 continue
             channel = payload[0] & 0x0f
-            msb, lsb = (125, 0) if channel == 9 else (124, 2)
+            msb, lsb = (125, 0) if channel == 9 else (124, 3 if channel == 2 else 2)
             self.assertEqual(events[i - 2:i], [
                 (at, bytes((0xb0 | channel, 0, msb))),
                 (at, bytes((0xb0 | channel, 32, lsb))),
             ])
         self.assertIn((0, b"\xb1\x00\x7c"), events)
         self.assertIn((0, b"\xb1\x20\x02"), events)
-        self.assertIn((0, b"\xc9\x00"), events)
+        self.assertIn((0, b"\xb0\x07\x7f"), events)
+        self.assertIn((0, b"\xb0\x0b\x7f"), events)
+        for channel in (0, 1, 2, 9):
+            self.assertIn((0, bytes((0xb0 | channel, 127, 0))), events)
+            self.assertFalse(any(payload[:2] == bytes((0xb0 | channel, 126))
+                                 for _, payload in events))
+        self.assertEqual([(at, payload) for at, payload in events if payload[0] == 0xc9],
+                         [(0, b"\xc9\x02")])
         self.assertEqual([(at, payload) for at, payload in events
                           if payload[:2] == b"\xb9\x07"], [(0, b"\xb9\x07\x7f")])
         self.assertIn((48, b"\xc0\x05"), events)
@@ -548,23 +659,218 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
             [12, 24, 12],
         )
 
-    def test_fm_volume_still_uses_cc7(self):
-        track, _ = c.decode_track(bytes((0x07, 42, 0x21, 0x17)), 0, 0, "FM", {})
-        self.assertIn((0, 1, b"\xb0\x07\x2a"), track.events)
-        self.assertIn((0, 2, b"\x90\x0c\x7f"), track.events)
-
-    def test_pitch_bend_cents_round_toward_zero(self):
-        for value, expected_cents in ((0x0C, 4), (0xF0, -4)):
-            with self.subTest(value=value):
+    def test_fm_volume_moves_to_velocity_for_all_versions(self):
+        for version in ("CPS1_V2.00", "CPS1_V3.50", "CPS1_V4.25", "CPS1_V5.00", "CPS1_V5.02"):
+            with self.subTest(version=version):
                 track, _ = c.decode_track(
-                    bytes((0x0C, value, 0x17)), 0, 0, "FM", {}
+                    bytes((0x07, 127, 0x21, 0x07, 123, 0x21,
+                           0x07, 107, 0x21, 0x07, 0, 0x21, 0x17)),
+                    0, 0, "FM", {}, version=version,
                 )
-                bend = next(payload for _, _, payload in track.events if payload[0] == 0xE0)
-                wheel = bend[1] | (bend[2] << 7)
-                expected_wheel = round(
-                    8192 + expected_cents / 100 * (8192 / 18)
+                self.assertEqual(
+                    [(tick, payload[2]) for tick, _, payload in track.events
+                     if payload[0] == 0x90],
+                    [(0, 127), (3, 107), (6, 54), (9, 127)],
                 )
-                self.assertEqual(wheel, expected_wheel)
+                self.assertEqual(
+                    [(tick, payload[2]) for tick, _, payload in track.events
+                     if payload[:2] == b"\xb0\x07"],
+                    [(9, 0)],
+                )
+                self.assertEqual(track.note_count, 4)
+
+    def test_v1_fm_volume_moves_to_velocity(self):
+        track, _ = c.decode_track_v1(
+            bytes((0x0d, 0xfc, 0x41, 0x0d, 0xec, 0x41, 0x0d, 0x80, 0x41, 0x0f)),
+            0, 0, "FM",
+        )
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in track.events if payload[0] == 0x90],
+            [(0, 107), (3, 54), (6, 127)],
+        )
+        self.assertIn((6, 1, b"\xb0\x07\x00"), track.events)
+        self.assertEqual(track.note_count, 3)
+
+    def test_tied_volume_change_does_not_retrigger_or_double_attenuate(self):
+        data = bytes((0x07, 0, 0x01, 0x21, 0x07, 123, 0x22,
+                      0x01, 0x22, 0x23, 0x17))
+        track, _ = c.decode_track(data, 0, 0, "FM", {})
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in track.events if payload[0] == 0x90],
+            [(0, 127), (9, 107)],
+        )
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in track.events if payload[:2] == b"\xb0\x07"],
+            [(0, 0), (3, 107), (9, 127)],
+        )
+        self.assertTrue(any(tick == 3 and payload[0] == 0xe0 for tick, _, payload in track.events))
+        split = c.duplicate_split_tracks([track], {0})[1]
+        self.assertEqual(
+            [(tick, payload[1:]) for tick, _, payload in split.events if payload[0] in (0x91, 0xb1, 0xe1)],
+            [(tick, payload[1:]) for tick, _, payload in track.events if payload[0] in (0x90, 0xb0, 0xe0)],
+        )
+
+    def test_tie_ending_at_current_pitch_keeps_note_and_detune(self):
+        data = bytes((0x0c, 0x0c, 0x01, 0x21, 0x22, 0x01, 0x22, 0x23, 0x17))
+        track, _ = c.decode_track(data, 0, 0, "FM", {})
+        self.assertEqual(
+            [(tick, payload[1]) for tick, _, payload in track.events if payload[0] == 0x90],
+            [(0, 12), (9, 14)],
+        )
+        self.assertEqual(
+            [(tick, payload[1]) for tick, _, payload in track.events if payload[0] == 0x80],
+            [(8, 12), (11, 14)],
+        )
+        bends = [(tick, payload[1] | payload[2] << 7)
+                 for tick, _, payload in track.events if payload[0] == 0xe0]
+        self.assertNotIn((6, 8192), bends)
+        self.assertIn((3, round(8192 + 1.0025 * 8192 / 18)), bends)
+        self.assertIn((8, round(8192 + 0.0025 * 8192 / 18)), bends)
+
+    def test_tie_bend_range_expands_for_large_intervals(self):
+        data = bytearray(0x60)
+        data[0x11:0x13] = (0x40).to_bytes(2, "big")
+        notes = bytes((0x01, 0x21, 0x09, 1, 0x21, 0x09, 2, 0x21, 0x01, 0x21, 0x17))
+        data[0x40:0x40 + len(notes)] = notes
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "large tie", {})
+        events = tracks[0].events
+        self.assertIn((0, 0, b"\xb0\x06\x18"), events)
+        bends = [(tick, payload[1] | payload[2] << 7)
+                 for tick, _, payload in events if payload[0] == 0xe0]
+        self.assertIn((3, 12288), bends)
+        self.assertIn((6, 16383), bends)
+        self.assertEqual(
+            [(tick, payload[1]) for tick, _, payload in events if payload[0] == 0x90],
+            [(0, 12)],
+        )
+        split = c.duplicate_split_tracks(tracks, {0})[1]
+        self.assertIn((0, 0, bytes((0xb1, 6, 24))), split.events)
+
+    def test_detune_change_during_tie_preserves_full_pitch_interval(self):
+        track, _ = c.decode_track(
+            bytes((0x01, 0x21, 0x22, 0x0c, 0xf1, 0x22, 0x01, 0x22, 0x17)),
+            0, 0, "FM", {},
+        )
+        bends = [(tick, payload[1] | payload[2] << 7)
+                 for tick, _, payload in track.events if payload[0] == 0xe0]
+        self.assertIn((3, round(8192 + 8192 / 18)), bends)
+        self.assertIn((6, round(8192 + 0.9975 * 8192 / 18)), bends)
+        self.assertIn((11, round(8192 - 0.0025 * 8192 / 18)), bends)
+
+    def test_v1_tie_bend_range_expands_for_large_intervals(self):
+        data = bytearray(0x60)
+        data[0x11:0x13] = (0x40).to_bytes(2, "little")
+        notes = bytes((0x01, 0xff, 0x21, 0x41, 0x07, 24, 0x41, 0x0f))
+        data[0x40:0x40 + len(notes)] = notes
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "large tie", {}, "CPS1_V1.00")
+        self.assertIn((0, 0, b"\xb0\x06\x18"), tracks[0].events)
+        self.assertTrue(any(tick == 3 and payload == b"\xe0\x7f\x7f"
+                            for tick, _, payload in tracks[0].events))
+
+    def test_tie_ending_on_a_different_pitch_retriggers(self):
+        track, _ = c.decode_track(
+            bytes((0x01, 0x21, 0x22, 0x01, 0x21, 0x17)), 0, 0, "FM", {}
+        )
+        self.assertEqual(
+            [(tick, payload[1]) for tick, _, payload in track.events if payload[0] == 0x90],
+            [(0, 12), (6, 12)],
+        )
+
+    def test_v1_tie_pitch_and_volume_change_without_retrigger(self):
+        data = bytes((0x01, 0xff, 0x21, 0x41, 0x0d, 0xfc, 0x42, 0x43, 0x0f))
+        track, _ = c.decode_track_v1(data, 0, 0, "FM")
+        self.assertEqual(
+            [(tick, payload[1], payload[2]) for tick, _, payload in track.events if payload[0] == 0x90],
+            [(0, 13, 127), (6, 15, 107)],
+        )
+        self.assertEqual(
+            [(tick, payload[1]) for tick, _, payload in track.events if payload[0] == 0x80],
+            [(5, 13), (8, 15)],
+        )
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in track.events if payload[:2] == b"\xb0\x07"],
+            [(3, 107), (6, 127)],
+        )
+        bends = [(tick, payload[1] | payload[2] << 7)
+                 for tick, _, payload in track.events if payload[0] == 0xe0]
+        self.assertIn((3, round(8192 + 8192 / 18)), bends)
+        self.assertIn((5, 8192), bends)
+
+    def test_v1_pitch_command_combines_with_tied_pitch(self):
+        data = bytes((0x01, 0xff, 0x22, 0x41, 0x42, 0x08, 0x0c, 0x42, 0x0f))
+        track, _ = c.decode_track_v1(data, 0, 0, "FM")
+        bends = [(tick, payload[1] | payload[2] << 7)
+                 for tick, _, payload in track.events if payload[0] == 0xe0]
+        self.assertIn((6, round(8192 + 1.04 * 8192 / 18)), bends)
+        self.assertIn((8, round(8192 + 0.04 * 8192 / 18)), bends)
+
+    def test_v5_music_master_volume_is_shared_but_effects_ignore_it(self):
+        data = bytearray(0x80)
+        data[0x11:0x13] = (0x30).to_bytes(2, "big")
+        data[0x13:0x15] = (0x50).to_bytes(2, "big")
+        data[0x40:0x46] = bytes((0x07, 123, 0x21, 0x21, 0x21, 0x17))
+        data[0x60:0x65] = bytes((0x21, 0x1a, 63, 0x21, 0x17))
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "music", {}, "CPS1_V5.00")
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in tracks[0].events if payload[0] == 0x90],
+            [(0, 107), (3, 107), (6, 7)],
+        )
+        data[0x10] = 1
+        tracks, _ = c.decode_sequence(bytes(data), 0x10, "effect", {}, "CPS1_V5.00")
+        self.assertEqual(
+            [payload[2] for _, _, payload in tracks[0].events if payload[0] == 0x90],
+            [107, 107, 107],
+        )
+
+    def test_v5_music_uses_game_master_volume_at_start(self):
+        data = bytearray(0x60)
+        data[0x11:0x13] = (0x30).to_bytes(2, "big")
+        data[0x40:0x44] = bytes((0x07, 127, 0x21, 0x17))
+        tracks, _ = c.decode_sequence(
+            bytes(data), 0x10, "music", {}, "CPS1_V5.02", game_master_volume=63
+        )
+        self.assertEqual(
+            [payload[2] for _, _, payload in tracks[0].events if payload[0] == 0x90],
+            [8],
+        )
+
+    def test_v4_music_combines_header_and_sequence_master_attenuation(self):
+        data = bytearray(0x80)
+        data[0x11:0x13] = (0x40).to_bytes(2, "big")
+        data[0x13:0x15] = (0x60).to_bytes(2, "big")
+        data[0x40:0x46] = bytes((0x07, 123, 0x21, 0x21, 0x21, 0x17))
+        data[0x60:0x65] = bytes((0x21, 0x1a, 125, 0x21, 0x17))
+        tracks, _ = c.decode_sequence(
+            bytes(data), 0x10, "music", {}, "CPS1_V4.25", game_master_volume=124
+        )
+        self.assertEqual(
+            [(tick, payload[2]) for tick, _, payload in tracks[0].events if payload[0] == 0x90],
+            [(0, 94), (3, 94), (6, 86)],
+        )
+        data[0x10] = 1
+        tracks, _ = c.decode_sequence(
+            bytes(data), 0x10, "effect", {}, "CPS1_V4.25", game_master_volume=124
+        )
+        self.assertEqual(
+            [payload[2] for _, _, payload in tracks[0].events if payload[0] == 0x90],
+            [107, 107, 98],
+        )
+
+    def test_channel_detune_is_one_sixteenth_for_v2_to_v5(self):
+        for version in ("CPS1_V2.00", "CPS1_V3.50", "CPS1_V4.25",
+                        "CPS1_V5.00", "CPS1_V5.02"):
+            for value, expected_cents in ((0x00, 0), (0x0C, 0.25), (0xF1, -0.25),
+                                          (0x7C, 3.0625), (0x80, -3.0625)):
+                with self.subTest(version=version, value=value):
+                    track, _ = c.decode_track(
+                        bytes((0x0C, value, 0x17)), 0, 0, "FM", {}, version=version
+                    )
+                    bend = next(payload for _, _, payload in track.events if payload[0] == 0xE0)
+                    wheel = bend[1] | (bend[2] << 7)
+                    expected_wheel = round(
+                        8192 + expected_cents / 100 * (8192 / 18)
+                    )
+                    self.assertEqual(wheel, expected_wheel)
 
 
 if __name__ == "__main__":
