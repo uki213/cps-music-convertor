@@ -10,6 +10,7 @@ import struct
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -492,8 +493,46 @@ def vm5_feedback(feedback: int) -> int:
     return min(7, (3 * (1 << feedback) + 4) // 8)
 
 
+@dataclass(frozen=True)
+class Cps1KeyScaling:
+    key_codes: bytes
+    key_curve: bytes
+    multiply: bytes
+
+    def attenuation(self, note: int, key_scale: int) -> int:
+        # The driver's table starts with a duplicated zero before YM note C0.
+        return self.attenuation_for_key_code(self.key_codes[note - 11], key_scale)
+
+    def attenuation_for_key_code(self, key_code: int, key_scale: int) -> int:
+        index = (key_code >> 1) & 0x3F
+        if key_scale & 0x80:
+            index += 0x40
+        curve = self.key_curve[index]
+        scale = key_scale & 0x0F
+        value = self.multiply[(curve & 0xF0) | scale]
+        value += self.multiply[((curve & 0x0F) << 4) | scale] >> 4
+        return (value >> 3) & 0x1F
+
+    def vm5_ksl(self, key_scale: int) -> int:
+        # ma_fm_core approximates KSL as 0/1.5/3/6 dB per octave above C4.
+        delta_db = 0.75 * (
+            self.attenuation(72, key_scale) - self.attenuation(60, key_scale)
+        )
+        return min(range(4), key=lambda ksl: abs((0, 1.5, 3, 6)[ksl] - delta_db))
+
+
+def cps1_key_scaling(code_rom: bytes, version: str) -> Cps1KeyScaling | None:
+    # These addresses are verified for the matching SF2CE/Knights driver code.
+    if version != "CPS1_V4.25" or zlib.crc32(code_rom[0x890:0xC00]) != 0xA49B1973:
+        return None
+    return Cps1KeyScaling(
+        code_rom[0xB86:0xBE8], code_rom[0x9F8:0xA78], code_rom[0xA86:0xB86]
+    )
+
+
 def convert_cps1_fm_instrument(
-    instrument: bytes, program: int, split_layer: bool = False
+    instrument: bytes, program: int, split_layer: bool = False,
+    key_scaling: Cps1KeyScaling | None = None,
 ) -> bytes:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
@@ -563,7 +602,13 @@ def convert_cps1_fm_instrument(
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
 
-        total_level = max(0, min(63, cps1_operator_attenuation(instrument, operator)))
+        total_level = cps1_operator_attenuation(instrument, operator)
+        ksl = 0
+        if key_scaling is not None:
+            driver_key_scale = instrument[9 + operator * 3]
+            total_level += key_scaling.attenuation(60, driver_key_scale)
+            ksl = key_scaling.vm5_ksl(driver_key_scale)
+        total_level = max(0, min(63, total_level))
         key_scale = key_attack >> 6
         # YM2151 KS 2-3 is closest to the MA-5 strong rate scaling (KSR).
         ksr = 1 if key_scale >= 2 else 0
@@ -580,7 +625,7 @@ def convert_cps1_fm_instrument(
                 (sustain_rate << 4) | ksr,
                 (release << 4) | decay,
                 (attack << 4) | sustain_level,
-                total_level << 2,  # KSL (level scaling) has no YM2151 equivalent
+                (total_level << 2) | ksl,
                 (amplitude_depth << 5)
                 | (0x10 if amplitude_enabled else 0)
                 | (pitch_depth << 1)
@@ -788,22 +833,28 @@ def write_vm5_library(
 ) -> int:
     programs = bytearray()
     instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
+    key_scaling = cps1_key_scaling(code_rom, version)
     split_programs = set() if split_programs is None else split_programs
     if not split_programs <= {program for program, _instrument in instruments}:
         raise ValueError("split VM5 programs must also be selected base programs")
     if len(instruments) + len(split_programs) > 128:
         raise ValueError("VM5 library exceeds the 128 voice-record limit after split voices")
     for program, instrument in instruments:
-        programs.extend(convert_cps1_fm_instrument(instrument, program))
+        programs.extend(convert_cps1_fm_instrument(instrument, program, key_scaling=key_scaling))
     for program, instrument in instruments:
         if program in split_programs:
-            programs.extend(convert_cps1_fm_instrument(instrument, program, split_layer=True))
+            programs.extend(convert_cps1_fm_instrument(
+                instrument, program, split_layer=True, key_scaling=key_scaling
+            ))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"VOM5" + struct.pack(">I", len(programs)) + programs)
     return len(instruments) + len(split_programs)
 
 
-def convert_cps1_instrument_to_opm(instrument: bytes, program: int, archive: str) -> str:
+def convert_cps1_instrument_to_opm(
+    instrument: bytes, program: int, archive: str,
+    key_scaling: Cps1KeyScaling | None = None,
+) -> str:
     if len(instrument) != CPS1_FM_INSTRUMENT_SIZE:
         raise ValueError(f"expected a {CPS1_FM_INSTRUMENT_SIZE}-byte CPS-1 FM instrument")
 
@@ -821,13 +872,16 @@ def convert_cps1_instrument_to_opm(instrument: bytes, program: int, archive: str
         am_decay = instrument[28 + operator]
         dt2_sustain = instrument[32 + operator]
         sustain_release = instrument[36 + operator]
+        total_level = cps1_operator_attenuation(instrument, operator)
+        if key_scaling is not None:
+            total_level += key_scaling.attenuation(60, instrument[9 + operator * 3])
         parameters = (
             key_attack & 0x1F,
             am_decay & 0x1F,
             dt2_sustain & 0x1F,
             sustain_release & 0x0F,
             sustain_release >> 4,
-            min(127, cps1_operator_attenuation(instrument, operator)),
+            min(127, total_level),
             key_attack >> 6 & 0x03,
             dt_multiplier & 0x0F,
             dt_multiplier >> 4 & 0x07,
@@ -843,8 +897,9 @@ def write_opm_library(
     programs_used: set[int] | None = None,
 ) -> int:
     instruments = selected_instruments(code_rom, tables_offset, version, programs_used)
+    key_scaling = cps1_key_scaling(code_rom, version)
     entries = [
-        convert_cps1_instrument_to_opm(instrument, program, archive)
+        convert_cps1_instrument_to_opm(instrument, program, archive, key_scaling)
         for program, instrument in instruments
     ]
     text = (
@@ -1665,6 +1720,11 @@ def convert_game(
 ) -> None:
     game = read_game(xml_path)
     data = load_rom(game)
+    if cps1_key_scaling(data, game.version) is None:
+        print(
+            "  warning: FM key scaling is not verified for this driver; "
+            "voice exports retain the previous fixed-TL approximation"
+        )
 
     tables = game.tables_offset
 

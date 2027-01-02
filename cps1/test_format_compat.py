@@ -4,6 +4,7 @@ import unittest
 import tempfile
 import struct
 import array
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -193,6 +194,71 @@ class Cps1FormatCompatibilityTests(unittest.TestCase):
                     [record[27 + i * 7 + 3] >> 2 for i in range(4)],
                     expected,
                 )
+
+    def test_key_scaling_is_only_enabled_for_verified_driver(self):
+        self.assertIsNone(c.cps1_key_scaling(bytes(0xC00), "CPS1_V4.25"))
+        self.assertIsNone(c.cps1_key_scaling(bytes(0xC00), "CPS1_V3.50"))
+
+    def test_key_scaling_uses_reference_note_and_handles_descending_curves(self):
+        codes = bytearray(98)
+        codes[49], codes[61] = 0x20, 0x30
+        curve = bytearray(128)
+        curve[0x10], curve[0x18] = 0x20, 0x40
+        curve[0x50], curve[0x58] = 0x40, 0x20
+        multiply = bytes((value >> 4) * (value & 15) for value in range(256))
+        scaling = c.Cps1KeyScaling(bytes(codes), bytes(curve), multiply)
+        self.assertEqual((scaling.attenuation(60, 15), scaling.attenuation(72, 15)), (3, 7))
+        self.assertEqual(scaling.vm5_ksl(15), 2)
+        self.assertEqual(scaling.vm5_ksl(0x8F), 0)
+        instrument = bytearray(40)
+        instrument[9] = 15
+        record = c.convert_cps1_fm_instrument(bytes(instrument), 0, key_scaling=scaling)
+        self.assertEqual((record[30] >> 2, record[30] & 3), (19, 2))
+        opm = c.convert_cps1_instrument_to_opm(bytes(instrument), 0, "test", scaling)
+        self.assertEqual(int(opm.splitlines()[3].split()[6]), 19)
+
+    @unittest.skipUnless((c.ROM_DIR / "sf2ce.zip").is_file(), "SF2CE ROM not available")
+    def test_sf2ce_key_scaling_and_voice_exports(self):
+        game = c.read_game(c.BASE_DIR / "games" / "sf2ce.xml")
+        with zipfile.ZipFile(c.ROM_DIR / "sf2ce.zip") as archive:
+            rom = archive.read(game.roms[0][1])
+        scaling = c.cps1_key_scaling(rom, game.version)
+        self.assertIsNotNone(scaling)
+        instrument = c.load_cps1_instruments(rom, game.tables_offset, game.version)[29]
+        self.assertEqual(
+            [c.cps1_operator_attenuation(instrument, op)
+             + scaling.attenuation_for_key_code(0x4C, instrument[9 + op * 3])
+             for op in range(4)],
+            [38, 38, 38, 3],
+        )
+        self.assertEqual(scaling.attenuation(60, 15), 15)
+        self.assertEqual(scaling.attenuation(72, 15), 19)
+        self.assertEqual(scaling.vm5_ksl(15), 2)
+        self.assertEqual(scaling.vm5_ksl(0x8F), 0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vm5 = Path(temp_dir) / "voices.vm5"
+            opm = Path(temp_dir) / "voices.opm"
+            c.write_vm5_library(rom, game.tables_offset, vm5, game.version, {29}, {29})
+            c.write_opm_library(rom, game.tables_offset, "sf2ce", opm, game.version, {29})
+            records = vm5.read_bytes()[8:]
+            primary = records[:55]
+            split = records[55:]
+            self.assertEqual(
+                [(primary[27 + op * 7 + 3] >> 2, primary[27 + op * 7 + 3] & 3)
+                 for op in range(4)],
+                [(49, 0), (35, 2), (35, 2), (3, 0)],
+            )
+            self.assertEqual(
+                [(split[27 + op * 7 + 3] >> 2, split[27 + op * 7 + 3] & 3)
+                 for op in range(4)],
+                [(35, 2), (3, 0), (63, 0), (63, 0)],
+            )
+            voice = make_sf2.parse_opm(opm)[0]
+            self.assertEqual(
+                [operator[5] for operator in voice["operators"]],
+                [35, 35, 35, 3],
+            )
 
     def test_split_track_duplicates_only_notes_using_split_programs(self):
         track = c.Track("FM 1", 0)
